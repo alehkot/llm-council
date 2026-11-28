@@ -880,12 +880,18 @@ council's normal request/token limits plus the CLI synthesis timeout.
 
 ## Rust CLI development
 
-The [council CLI foundation](cli/README.md) includes a command parser, typed draft
-contracts, offline tests, and macOS `council setup` for authenticated backend
-configuration and origin-bound Keychain storage. Native macOS verification is
-still outstanding, and consultation commands remain unconnected. Follow the
-[implementation plan](cli/PLAN.md) and
-[latest progress](cli/PROGRESS.md). Normal CI requires Rust/Cargo with rustfmt
-and Clippy in addition to the existing Python/Node tools; the focused local
-check is `bash .ci/check-cli.sh`. No local full application build is required
-for this Rust-only check.
+On `development`, the [macOS council CLI](cli/README.md) can run a basic
+three-stage consultation with a local backend using the supported backend
+settings. It supports `ask`, `resume`, `show`, `history`, `export`, `cancel`,
+and explicit `retry`. See the CLI guide for setup, the supported OpenRouter
+configuration, and recovery limits.
+
+The backend exposes `cli_basic_api_version: 1` and `/api/basic-runs` for this
+workflow. The broader API remains at `cli_api_version: 0`; its optional stages
+are not available through the basic CLI. Native macOS Keychain and
+controlling-terminal flows are not yet verified end to end.
+
+Follow the [implementation plan](cli/PLAN.md) and [progress log](cli/PROGRESS.md)
+for the broader contract. The focused contributor check is
+`bash .ci/check-cli.sh` (Rust/Cargo, rustfmt, and Clippy), which does not require a
+full application build.
