@@ -1,14 +1,14 @@
 # Plan
 
-**Available now on development:** The basic Rust CLI runs a three-stage
-consultation through `/api/basic-runs` when `GET /api/config` advertises
-`cli_basic_api_version: 1` and the backend meets the documented requirements.
-See [the CLI README](README.md) for supported commands, configuration and
-recovery limits.
+**Status (2026-12-23):** implemented, except for the small live consultation that needs
+the owner's explicit go-ahead. See [the CLI README](README.md) for commands and limits,
+and [CONTRACT.md](CONTRACT.md) for how a run is executed.
 
-**Planned, not available:** The broader API and optional workflows below.
-`cli_api_version` remains `0`. The action items describe the full target, and
-the dated checkpoints are historical, not a list of currently gated commands.
+The work differs from the proposals below in two ways. The CLI uses the existing
+`/api/basic-runs` routes (`cli_basic_api_version: 1`) instead of new
+`/api/consultations/{run_id}` routes, so `cli_api_version` stays `0`. A run continues by
+replaying the ordinary web workflow over its saved calls, not from a saved position in
+the graph. The dated checkpoints at the end are historical.
 
 Build a Rust command-line client named `council` for the local LLM Council backend.
 Version 1 must complete a consultation without the browser: compose and refine a
@@ -37,78 +37,30 @@ boundaries are engineering proposals, not current basic-run usage instructions.
   identity, lifecycle states, and compatibility fixtures in the backend. Add a
   CLI contract version to `/api/config`; distinguish current endpoints from the
   proposed additions below.
-- [ ] Add durable, idempotent run creation and lookup/history by consultation ID,
+- [x] Add durable, idempotent run creation and lookup/history by consultation ID,
   reusing `consultation_manager.py`, `consultation_journal.py`, and `storage.py`.
   Cover lost acknowledgments, concurrent duplicates, restart, completed runs,
-  and deletion before connecting the Rust client. Internal admission/receipt
-  persistence supports the basic routes. The broader public routes, execution
-  handoff and snapshots remain pending (see [contract boundaries](CONTRACT.md)).
-  Read-only internal inspection of prepared/refinement work preserves prompts
-  and cancellation evidence without claiming a complete consultation.
-- [ ] Implement persistent human-input checkpoints in `langgraph_flow.py` and
+  and deletion before connecting the Rust client.
+- [x] Implement persistent human-input checkpoints in `langgraph_flow.py` and
   the manager. Persist the exact prompt and resume location, release the worker
   while waiting, and consume each accepted answer once. Recover uncertain model
-  execution as `needs_retry`, preserving saved work. The internal refinement
-  answer coordinator now consumes the first saved answer into a finite next
-  continuation atomically; a revision-bound suggestion guard now persists in-flight
-  work, requires explicit retry for uncertain outcomes, and saves the suggestion
-  plus waiting prompt atomically. An explicitly selected OpenRouter-only adapter now
-  snapshots its request settings and performs one HTTP request per attempt.
-  Resolved council model limits and initial budgets are now pinned separately;
-  explicit uploaded-skill content can also be archived for restart-safe reads;
-  a read-only renderer can preview those exact archived bytes with explicit
-  reference selections, without rereading mutable library files;
-  the explicitly disabled-router path can now retain deterministic reference
-  choices and exact Stage 1/3 skill blocks and reports;
-  initial Stage 1 messages and per-member OpenRouter JSON bodies can now be
-  pinned from those saved inputs when every model budget already fits, with no
-  implicit context reduction; an explicit per-member callback guard now saves
-  in-flight attempts and complete/partial responses, requires consent for uncertain
-  retries and protects concurrent-member ownership; an explicitly called OpenRouter
-  adapter now makes one bounded request from those saved inputs without automatic
-  retries, redirects or continuations. An explicit internal manager handoff can
-  now own one initial member on the existing pool without an automatic roster loop;
-  exact first-continuation inputs can now be pinned separately from retained
-  initial partial responses when the full continued context already fits the
-  saved budget. This preparation neither dispatches nor replaces the partial;
-  a separately invoked first-continuation callback guard now retains one named
-  turn's chunk with isolated uncertain-work retry consent, without aggregating
-  prior text or automatically starting another continuation; an explicitly called
-  continuation OpenRouter adapter now sends that exact saved request using the
-  shared bounded wire contract, with separate adapter identity and retry consent;
-  an explicit manager handoff now owns that named first continuation on the pool,
-  excluding simultaneous initial-member ownership without automatically choosing a turn;
-  whole-roster read-only state now accounts for completed first continuations and
-  returns all complete member results together without scheduling the next stage;
-  full exact-wire/provider/skills provenance,
-  worker release/resumption and other external-work boundaries remain incomplete.
-- [ ] Add run-specific cancel and explicit retry operations. Protect mutations
+  execution as `needs_retry`, preserving saved work.
+- [x] Add run-specific cancel and explicit retry operations. Protect mutations
   against stale clients and repeated requests; cancelling one run must leave
   other queued runs intact. Preserve the behavior of existing web submissions.
-  **Partial:** internal prepared/refinement, initial Stage 1 and first-continuation
-  runs now retain a durable cancellation
-  marker and interrupt only their owned local provider tasks; late results and
-  retries cannot resume cancelled work. Basic runs expose per-run cancel and
-  explicit retry; the generic council-worker and broader HTTP contract remain
-  pending.
-- [ ] Create one Cargo package under `cli/`, with a `council` binary, HTTP client,
+- [x] Create one Cargo package under `cli/`, with a `council` binary, HTTP client,
   typed wire data, Keychain setup, and a shared monitor/resume loop. Implement
   `setup`, `ask`, and `resume` against the real backend contract first.
-  **Partial:** Cargo package, typed transport, macOS Keychain setup, and
-  `ask`/`resume` monitoring are implemented for basic runs. The full contract
-  and native Keychain/controlling-terminal acceptance remain open.
-- [ ] Add `show`, `history`, `export`, `cancel`, and installed-skill listing.
-  **Partial:** Basic runs support `show`, `history`, `export`, and `cancel`;
-  `skills` uses the existing authenticated endpoint. Basic runs accept question
-  arguments, files and stdin and support JSON output. Editor input and the
-  broader consultation/result contract remain open.
+- [x] Add `show`, `history`, `export`, `cancel`, and installed-skill listing.
 - [ ] Run the acceptance cases below with fake model responses, Rust formatting,
   Clippy, tests, and the repository's required backend/frontend checks. Exercise
   terminal input and Keychain behavior on macOS; perform an explicitly authorized
   small live consultation only after deterministic checks pass.
+  **Remaining:** the live consultation.
 - [ ] Document installation with `cargo install --path cli --locked`, first-use
   setup, reconnect/cancel behavior, and recovery limits. Add Cargo checks to CI
   and review the implementation in scoped commits before publishing it.
+  **Remaining:** the commits.
 
 ## Confirmed decisions
 

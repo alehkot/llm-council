@@ -1,3 +1,49 @@
+# CLI v1 with the configured council — 2026-12-23
+
+The CLI now runs a complete consultation with the owner's own backend settings: ACP or
+OpenRouter, negative mode, deliberation, pairwise ranking, automatic skills, and prompt
+refinement. No special environment is needed to start the backend. Starting commit:
+`d39bfd2`. See the [CLI README](README.md) for use and limits.
+
+**Backend.** A CLI run executes the ordinary web workflow instead of a separate
+three-stage copy. `run_ledger.py` saves each external call before it is sent and its
+reply afterwards; `basic_runs.py` replays the workflow over those replies whenever a run
+continues. It stops for an unanswered question or for a call with an unknown outcome. One
+consent covers exactly the calls it names. Settings that shape a run are saved with it,
+and a change stops the run instead of mixing models.
+
+**Client.** Added the editor, `--refine`, `--negative-prompt`, critique and revision
+stages, progress counts, consent on the terminal, reconnecting, and prompt detach on
+Ctrl-C at any point. Forms are shown whole before the first choice, and an unusable
+answer is asked again instead of ending the command.
+
+**Found by running the real binary, and fixed:**
+
+- After a few seconds at a question, the next request reused a connection that the
+  backend had already closed, and the command failed. Idle connections are no longer
+  kept. The test that required reuse is replaced by one that reproduces the failure.
+- An answer given while the backend was down was lost. Answers and consents are safe to
+  repeat, so they are now sent again for about a minute.
+
+**Checks.** `check_council.py` drives the real binary on a macOS terminal with the login
+Keychain, including killing the backend during model work and during a question. It
+replaces `check_prompt.py` and its probe. `check_terminal.py` no longer stalls: macOS
+keeps an exiting process until its terminal output is read, and revokes the terminal when
+its session leader exits.
+
+Verification on macOS: 1,380 backend tests passed (one skip); 164 Rust tests, rustfmt and
+Clippy passed through `.ci/check-cli.sh`; repository Ruff passed; both manual checks
+passed; the backend started with the real settings and served the CLI routes. In a
+separate run with four SIGKILLs, only the interrupted call was sent twice, after consent.
+No frontend file changed, so its checks were not run. No real model was called: the small
+live consultation in the plan still needs the owner's go-ahead.
+
+The earlier per-stage backend modules (`run_stage1_*`, `run_stage2_*`,
+`run_negative_*`, `run_skill_*` and related) and the client's `monitor.rs` and
+`run_driver.rs` are no longer used by the CLI. They remain until the owner decides.
+
+---
+
 # CLI contract documentation reconciliation — 2026-11-26
 
 Updated the plan and contract introduction to distinguish the implemented basic

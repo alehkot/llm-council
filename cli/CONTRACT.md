@@ -1,10 +1,20 @@
 # Backend contract milestone
 
-The [basic CLI](README.md) uses the authenticated `/api/basic-runs` routes for
+The [council CLI](README.md) uses the authenticated `/api/basic-runs` routes for
 durable create, status, history, prompt answers, resume, explicit retry, cancel
-and Markdown export within its documented settings. `GET /api/config` advertises
-`cli_basic_api_version: 1` separately from the full contract. Native macOS
-Keychain and controlling-terminal acceptance are still outstanding.
+and Markdown export. `GET /api/config` advertises them as
+`cli_basic_api_version: 1`, separately from the draft contract below.
+
+A run is executed by the ordinary web workflow (`run_council_graph`), started again
+from the beginning whenever the run continues. `backend/run_ledger.py` saves every
+external call before it is sent and its reply afterwards, so finished work is replayed
+from disk. An unanswered question or a call with an unknown outcome stops the workflow
+and releases its worker. `backend/basic_runs.py` owns the run's state and settings.
+
+The per-stage guards, adapters and worker handoffs described from "Internal admission
+foundation" onwards are an earlier design. Admission, prompt storage and cancellation
+from it are in use. No route starts its pinned refinement, skill, Stage 1, Stage 2 or
+negative-stage operations.
 
 The full target wire types in `backend/consultation_contract.py` and their
 synthetic fixtures in `tests/fixtures/cli` are **draft v1 contracts**.
