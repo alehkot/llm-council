@@ -8,10 +8,20 @@ the ideas by theme and the chairman's shortlist with its reasons. The workflow i
 with the web app (`backend/brainstorm.py`); a CLI run replays its saved replies as before,
 so a lost call is still sent again only with consent.
 
-One live consultation with three real agents used this mode before the directions and the
-grooming after each round were added: two rounds with `--no-shortlist` in 17 calls, each
-made once. All replies kept to the short form, 60 ideas became 52 in seven themes, and the
-final answer covered all of them. The two newer steps are checked with fake models only.
+Two live consultations with three real agents asked the same question with the same
+settings, two rounds and `--no-shortlist`. In both, every call was made once, all replies
+kept to the short form, and the final answer covered every idea.
+
+- Before the directions and the grooming after each round were added: 17 calls, and 60
+  ideas became 52 in seven themes. In round 1, 13 of 32 ideas were close to an idea of
+  another member.
+- With them: 19 calls, and 57 ideas became 55 in eight themes. In round 1, 2 of 32 ideas
+  were close to an idea of another member.
+
+Two model readers, who did not know which list was which, counted the close ideas and
+agreed. This is one question and one run each, so it shows a tendency, not a rate. The
+shortlist, the early stop and the handling of unusable replies are checked with fake
+models only.
 
 ---
 
