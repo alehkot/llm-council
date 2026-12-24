@@ -1,8 +1,8 @@
 # Plan
 
-**Status (2026-12-23):** implemented, except for the small live consultation that needs
-the owner's explicit go-ahead. See [the CLI README](README.md) for commands and limits,
-and [CONTRACT.md](CONTRACT.md) for how a run is executed.
+**Status (2026-12-23):** implemented, and checked with real agents. See
+[the CLI README](README.md) for commands and limits, and [CONTRACT.md](CONTRACT.md) for
+how a run is executed.
 
 The work differs from the proposals below in two ways. The CLI uses the existing
 `/api/basic-runs` routes (`cli_basic_api_version: 1`) instead of new
@@ -52,15 +52,15 @@ boundaries are engineering proposals, not current basic-run usage instructions.
   typed wire data, Keychain setup, and a shared monitor/resume loop. Implement
   `setup`, `ask`, and `resume` against the real backend contract first.
 - [x] Add `show`, `history`, `export`, `cancel`, and installed-skill listing.
-- [ ] Run the acceptance cases below with fake model responses, Rust formatting,
+- [x] Run the acceptance cases below with fake model responses, Rust formatting,
   Clippy, tests, and the repository's required backend/frontend checks. Exercise
   terminal input and Keychain behavior on macOS; perform an explicitly authorized
   small live consultation only after deterministic checks pass.
-  **Remaining:** the live consultation.
-- [ ] Document installation with `cargo install --path cli --locked`, first-use
+  The live consultation used two of the three configured members; see
+  [PROGRESS.md](PROGRESS.md).
+- [x] Document installation with `cargo install --path cli --locked`, first-use
   setup, reconnect/cancel behavior, and recovery limits. Add Cargo checks to CI
   and review the implementation in scoped commits before publishing it.
-  **Remaining:** the commits.
 
 ## Confirmed decisions
 

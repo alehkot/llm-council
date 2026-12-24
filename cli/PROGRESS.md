@@ -35,8 +35,18 @@ Verification on macOS: 1,380 backend tests passed (one skip); 164 Rust tests, ru
 Clippy passed through `.ci/check-cli.sh`; repository Ruff passed; both manual checks
 passed; the backend started with the real settings and served the CLI routes. In a
 separate run with four SIGKILLs, only the interrupted call was sent twice, after consent.
-No frontend file changed, so its checks were not run. No real model was called: the small
-live consultation in the plan still needs the owner's go-ahead.
+A clean checkout without `.env` passed the same backend and Rust checks. No frontend file
+changed, so its checks were not run.
+
+**Live consultation.** With the owner's go-ahead, the installed release binary ran one
+consultation on real Codex and DeepSeek agents, in isolated storage under
+`data/live-e2e/`. It went through automatic skill selection, answers, critiques, peer
+reviews, revisions and synthesis, with a Ctrl-C and `resume` while the agents worked. Ten
+model calls were made, each once, and none needed consent. This shows that the
+orchestration works; it does not evaluate the answers. The configured Gemini member was
+left out for that process, because its agent failed the adapter's account and model
+checks before any prompt was sent. With real models, nothing was shown for a while after
+an answer, so the CLI now confirms each accepted answer at once.
 
 The earlier per-stage backend modules (`run_stage1_*`, `run_stage2_*`,
 `run_negative_*`, `run_skill_*` and related) and the client's `monitor.rs` and
