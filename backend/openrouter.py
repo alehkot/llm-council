@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from . import run_ledger
 from .config import (
     OPENROUTER_API_KEY,
     OPENROUTER_API_URL,
@@ -226,6 +227,10 @@ async def _query_model_once(
         payload["reasoning"] = {"effort": effort}
 
     total_attempts = max(1, OPENROUTER_MAX_RETRIES + 1)
+    if run_ledger.active.get() is not None:
+        # A CLI run asks its user before repeating a request that may be billed.
+        # ponytail: also asks after a plain 429; retry known rejections if that annoys.
+        total_attempts = 1
 
     retry_after = 0.0
     for attempt in range(total_attempts):
@@ -404,7 +409,10 @@ async def query_model(
     trace_context: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Budget every request for its model; condense long inputs and finish prose."""
-    limits = await model_limits(model)
+    # Saved with the run: other limits after a restart would change its requests.
+    limits = await run_ledger.call(
+        "limits", model, None, lambda: model_limits(model), billed=False
+    )
     context_window = limits["context_length"]
     output_budget = min(
         OPENROUTER_MAX_TOKENS, limits["max_completion_tokens"], context_window // 4
@@ -424,16 +432,21 @@ async def query_model(
         if context_calls >= OPENROUTER_MAX_CONTEXT_CALLS:
             raise ValueError("Context reduction call limit reached.")
         context_calls += 1
-        response = await _query_model_once(
+        response = await run_ledger.call(
+            trace_stage,
             model,
             parts,
-            timeout,
-            trace,
-            trace_stage,
-            {**(trace_context or {}), "kind": "context_reduction"},
-            max_tokens=min(output_budget, 2048),
-            reasoning=reasoning,
-            effort="low",
+            lambda: _query_model_once(
+                model,
+                parts,
+                timeout,
+                trace,
+                trace_stage,
+                {**(trace_context or {}), "kind": "context_reduction"},
+                max_tokens=min(output_budget, 2048),
+                reasoning=reasoning,
+                effort="low",
+            ),
         )
         if response:
             add_usage(response)
@@ -457,15 +470,20 @@ async def query_model(
                     reduction_calls=calls,
                     continuation=turn,
                 )
-            response = await _query_model_once(
+            response = await run_ledger.call(
+                trace_stage,
                 model,
                 current,
-                timeout,
-                trace,
-                trace_stage,
-                {**(trace_context or {}), "continuation": turn},
-                max_tokens=output_budget,
-                reasoning=reasoning,
+                lambda: _query_model_once(
+                    model,
+                    current,
+                    timeout,
+                    trace,
+                    trace_stage,
+                    {**(trace_context or {}), "continuation": turn},
+                    max_tokens=output_budget,
+                    reasoning=reasoning,
+                ),
             )
             if response is None:
                 return None

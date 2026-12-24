@@ -1,64 +1,75 @@
-"""Single-process durable three-stage CLI runs, independent of legacy recovery.
+"""Durable CLI consultations, run by the ordinary council workflow.
 
-The basic capability deliberately rejects optional stages. Each paid operation
-uses a saved request and explicit uncertain-attempt consent; reads never schedule.
+Each drive runs the workflow from the start against the run's saved replies and
+answers (see run_ledger). It stops at the first thing only the user can supply: an
+answer, or consent to repeat a call that may already have been billed. Reads never
+start work. One backend process owns all runs.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import traceback
+from contextlib import suppress
+from dataclasses import asdict
 from typing import Any
 from uuid import uuid4
 
 from . import (
     config,
-    council,
-    council_model_budgets,
-    council_request_policy,
-    council_selection,
-    durable_prequery,
-    durable_response_review,
-    model_context,
-    prequery_policy,
-    response_review_policy,
     run_admission,
     run_cancellation,
     run_interaction,
-    run_skill_plan,
-    run_skill_provenance,
-    run_skill_snapshot,
-    run_stage1_execution,
-    run_stage1_inputs,
-    run_stage1_provider,
-    run_stage1_results,
-    run_stage2_execution,
-    run_stage2_inputs,
-    run_stage2_results,
+    run_ledger,
+    skills,
     storage,
 )
-from .consultation_contract import AnswerRequest, CreateRunRequest, RunSnapshot
+from .consultation_contract import (
+    AnswerRequest,
+    CreateRunRequest,
+    PromptInstance,
+    PromptSchema,
+    RunSnapshot,
+)
 from .export_markdown import build_markdown_export
+from .interactive import PromptResponse
+from .langgraph_flow import (
+    FlowCallbacks,
+    FlowContext,
+    SkillsRuntime,
+    run_council_graph,
+)
+from .trace import TraceCollector
+
+# These settings shape what a run sends. They are saved when it is created, and it
+# never continues under different ones.
+_SETTINGS = (
+    "MODEL_BACKEND",
+    "COUNCIL_MODELS",
+    "CHAIRMAN_MODEL",
+    "SYNTHESIS_BACKEND",
+    "SYNTHESIS_MODEL",
+    "PROMPT_REFINEMENT_MODEL",
+    "NEGATIVE_MODE_ENABLED",
+    "DELIBERATION_ENABLED",
+    "PAIRWISE_RANKING_ENABLED",
+    "SKILLS_ENABLED",
+    "SKILLS_AUTO_SELECT_ENABLED",
+    "SKILLS_REFERENCE_SELECTION_ENABLED",
+    "SYNTHESIS_CONTEXT_MAX_CHARS",
+    "OPENROUTER_MAX_TOKENS",
+    "OPENROUTER_MAX_CONTEXT_CALLS",
+    "OPENROUTER_MAX_CONTINUATIONS",
+)
+# Web recovery state. A CLI run keeps its own, so its saved message omits these.
+_WEB_ONLY_METADATA = {"resume", "interactive_prompt", "stage_progress"}
+# run_interaction wants a continuation point; this driver always replays.
+_REPLAY = run_interaction.Continuation(point="replay", state={})
 
 _tasks: dict[str, asyncio.Task[None]] = {}
 _wakeups: set[str] = set()
 _capacity: asyncio.Semaphore | None = None
-
-
-def requirements() -> list[str]:
-    """Report unsupported loaded settings before admission or provider work."""
-    required = {
-        "MODEL_BACKEND": "openrouter",
-        "SYNTHESIS_BACKEND": "openrouter",
-        "NEGATIVE_MODE_ENABLED": False,
-        "DELIBERATION_ENABLED": False,
-        "SKILLS_ENABLED": True,
-        "SKILLS_REFERENCE_SELECTION_ENABLED": False,
-        "SKILLS_AUTO_SELECT_ENABLED": False,
-    }
-    return [
-        f"{k}={str(v).lower()}" for k, v in required.items() if getattr(config, k) != v
-    ]
 
 
 def _record(run: str) -> dict[str, Any]:
@@ -71,72 +82,92 @@ def _record(run: str) -> dict[str, Any]:
     return record
 
 
-def _update(run: str, **values: Any) -> None:
-    with storage._storage_lock:
-        record = run_admission.get_prepared(run)
-        record["basic_run"].update(values)
-        run_admission._write(record)
+def _uncertain(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Calls that were sent without a saved reply and may have been billed."""
+    return {
+        name: call
+        for name, call in state.get("calls", {}).items()
+        if call["ask"] and call["reply"] is None
+    }
 
 
-def _uncertain(record: dict[str, Any]) -> tuple[str, str] | None:
-    for stage in ("stage1", "stage2"):
-        for op in record.get(stage + "_execution", {}).get("operations", []):
-            if op["result"] is None:
-                return f"{stage}:{op['model']}", op["attempt"]
-    synthesis = record["basic_run"].get("synthesis")
-    if synthesis and synthesis.get("attempt") and synthesis.get("result") is None:
-        return "stage3", synthesis["attempt"]
-    return None
+def _retry_notice(state: dict[str, Any]) -> dict[str, str] | None:
+    calls = _uncertain(state)
+    if not calls:
+        return None
+    attempts = " ".join(call["attempt"] for call in calls.values())
+    causes = " ".join(
+        call["error"] or f"The backend stopped before the reply to {name} was saved."
+        for name, call in calls.items()
+    )
+    return {
+        "operation": ", ".join(calls),
+        # Names these exact attempts, so consent never covers a later one.
+        "revision": hashlib.sha256(attempts.encode()).hexdigest()[:16],
+        "explanation": f"{causes} It may already have been billed. Retrying sends "
+        "it again; every finished reply is kept.",
+    }
 
 
 def snapshot(run: str, *, include_stages: bool = True) -> RunSnapshot:
     with storage._storage_lock:
         record = _record(run)
         state = record["basic_run"]
-        interaction = run_interaction._validate_record(record)
         pending = next(
-            (p.instance for p in interaction.prompts if p.phase == "waiting"), None
+            (
+                entry.instance
+                for entry in run_interaction._validate_record(record).prompts
+                if entry.phase == "waiting"
+            ),
+            None,
         )
         cancellation = run_cancellation.inspect(run)
         lifecycle = state["lifecycle"]
         retry = None
         if cancellation:
             lifecycle = cancellation["phase"]
-        elif lifecycle != "complete":
+        elif lifecycle not in ("complete", "failed"):
             if pending:
                 lifecycle = "waiting_input"
             elif run not in _tasks:
-                uncertain = _uncertain(record)
-                if uncertain:
+                retry = _retry_notice(state)
+                if retry:
                     lifecycle = "needs_retry"
-                    retry = {
-                        "operation": uncertain[0],
-                        "revision": uncertain[1],
-                        "explanation": "The previous provider call may have been billed. Retry only with explicit consent.",
-                    }
                 elif lifecycle == "running":
                     lifecycle = "queued"
-        conversation = storage.get_conversation(record["conversation_id"])
-        message = conversation["messages"][record["assistant_index"]]
         provenance: dict[str, Any] = {
             "capability": "basic-v1",
             "created_at": record["created_at"],
         }
+        stages: dict[str, Any] = {}
         if include_stages:
-            try:
-                selection = council_selection.validate_saved(record, interaction)
-            except run_admission.AdmissionUnavailable:
-                # Optional provenance must not hide otherwise inspectable results.
-                selection = None
-            if selection is not None:
-                provenance["council_selection"] = {
-                    "models": list(selection.council_models),
-                    "backend": selection.model_backend,
-                    "negative_enabled": selection.negative_enabled,
-                    "deliberation_enabled": selection.deliberation_enabled,
-                    "pairwise_ranking_enabled": selection.pairwise_ranking_enabled,
-                }
-        payload = dict(
+            settings = state.get("settings", {})
+            provenance["council_selection"] = {
+                "models": settings.get("COUNCIL_MODELS"),
+                "backend": settings.get("MODEL_BACKEND"),
+                "negative_enabled": settings.get("NEGATIVE_MODE_ENABLED"),
+                "deliberation_enabled": settings.get("DELIBERATION_ENABLED"),
+                "pairwise_ranking_enabled": settings.get("PAIRWISE_RANKING_ENABLED"),
+            }
+            provenance["progress"] = state.get("progress", {})
+            conversation = storage.get_conversation(record["conversation_id"])
+            message = conversation["messages"][record["assistant_index"]]
+            metadata = message.get("metadata") or {}
+            # Reviews name answers only by label, so say whose they were and who won.
+            provenance["labels"] = metadata.get("label_to_model") or {}
+            provenance["ranking"] = [
+                row["model"] for row in metadata.get("aggregate_rankings") or []
+            ]
+            negative = message.get("negative") or {}
+            deliberation = metadata.get("deliberation") or {}
+            stages = {
+                "stage1": message.get("stage1"),
+                "negative": negative if negative.get("enabled") else None,
+                "stage2": message.get("stage2"),
+                "deliberation": deliberation if deliberation.get("enabled") else None,
+                "stage3": message.get("stage3"),
+            }
+        result = RunSnapshot(
             run_id=run,
             conversation_id=record["conversation_id"],
             assistant_index=1,
@@ -152,56 +183,79 @@ def snapshot(run: str, *, include_stages: bool = True) -> RunSnapshot:
             }
             if lifecycle == "complete"
             else None,
-            stages={
-                k: message[k]
-                for k in ("stage1", "stage2", "stage3")
-                if include_stages and message.get(k) is not None
-            },
+            stages={name: data for name, data in stages.items() if data is not None},
             provenance=provenance,
             error=state.get("error"),
         )
-        result = RunSnapshot(**payload)
         result.cursor = hashlib.sha256(result.model_dump_json().encode()).hexdigest()
         return result
 
 
+def _reject_unsupported(request: CreateRunRequest) -> None:
+    """Refuse what the workflow would otherwise silently ignore."""
+    if request.negative_prompt is not None and not config.NEGATIVE_MODE_ENABLED:
+        raise ValueError("Negative mode is disabled in the backend settings")
+    if not request.skill_ids:
+        return
+    if not config.SKILLS_ENABLED:
+        raise ValueError("Agent skills are disabled in the backend settings")
+    found, unusable = skills.load_skills(request.skill_ids)
+    unusable += [skill.id for skill in found if not skill.enabled]
+    if unusable:
+        raise ValueError("Unknown or disabled skill: " + ", ".join(unusable))
+
+
 def create(run: str, request: CreateRunRequest) -> RunSnapshot:
     with storage._storage_lock:
-        existing = run_admission.get(run)
-        if existing is None:
-            missing = requirements()
-            if missing:
-                raise ValueError("Basic CLI requires " + ", ".join(missing))
-            if request.refine or request.negative_prompt is not None:
-                raise ValueError(
-                    "Basic CLI does not yet support refinement or negative mode"
-                )
+        if run_admission.get(run) is None:
+            _reject_unsupported(request)
         record = run_admission.prepare(run, request)
         if "basic_run" not in record:
             record["basic_run"] = {
                 "lifecycle": "queued",
                 "stage": "pre_query",
                 "error": None,
-                "consent": {},
+                "settings": {name: getattr(config, name) for name in _SETTINGS},
+                "consents": [],
+                "calls": {},
+                "skills": None,
+                "progress": {},
             }
             run_admission._write(record)
         schedule(run)
         return snapshot(run)
 
 
-def schedule(run: str) -> None:
+def schedule(run: str, *, failed: bool = False) -> None:
+    """Continue a run that can proceed without its user; otherwise do nothing."""
     if run in _tasks:
         _wakeups.add(run)
         return
-    state = snapshot(run)
-    if state.lifecycle.value not in ("queued", "running"):
-        if (
-            state.retry is None
-            or _record(run)["basic_run"]["consent"].get(state.retry.operation)
-            != state.retry.revision
-        ):
-            return
+    current = snapshot(run)
+    lifecycle = current.lifecycle.value
+    if lifecycle in ("complete", "cancelling", "cancelled") or (
+        lifecycle == "failed" and not failed
+    ):
+        return
+    state = _record(run)["basic_run"]
+    saved = state.get("settings", {})
+    changed = [name for name in _SETTINGS if saved.get(name) != getattr(config, name)]
+    if changed:
+        raise ValueError(
+            f"Backend settings changed after this run started: {', '.join(changed)}. "
+            "Restore them and restart the backend to continue, or start a new run."
+        )
+    if current.pending_prompt is not None or (
+        current.retry is not None and current.retry.revision not in state["consents"]
+    ):
+        return
     _start(run)
+
+
+def resume(run: str) -> RunSnapshot:
+    # Replaying is free, so a failed run may try again, for example after a fix.
+    schedule(run, failed=True)
+    return snapshot(run)
 
 
 def _start(run: str) -> None:
@@ -211,6 +265,8 @@ def _start(run: str) -> None:
     assert _capacity is not None
     task = asyncio.create_task(_bounded_drive(run, _capacity))
     _tasks[run] = task
+    with storage._storage_lock:
+        run_cancellation._register(run, "drive", task)
     task.add_done_callback(lambda done: _finished(run, done))
 
 
@@ -218,13 +274,13 @@ def _finished(run: str, task: asyncio.Task[None]) -> None:
     if _tasks.get(run) is not task:
         return
     _tasks.pop(run)
+    with storage._storage_lock:
+        run_cancellation._release(run, "drive")
     if run in _wakeups:
         _wakeups.discard(run)
-        try:
+        # Cancellation, deletion or damaged state must not recreate work.
+        with suppress(LookupError, ValueError, RuntimeError):
             schedule(run)
-        except (LookupError, ValueError, RuntimeError):
-            # Cancellation, deletion or damaged state must not recreate work.
-            pass
 
 
 async def _bounded_drive(run: str, capacity: asyncio.Semaphore) -> None:
@@ -233,7 +289,13 @@ async def _bounded_drive(run: str, capacity: asyncio.Semaphore) -> None:
 
 
 def answer(run: str, instance: str, value: AnswerRequest) -> RunSnapshot:
-    _record(run)
+    pending = snapshot(run).pending_prompt
+    if pending is not None and str(pending.instance_id) == instance:
+        for field in pending.prompt.fields:
+            if field.id == "exclude_responses" and field.options:
+                excluded = value.responses.get(field.id)
+                if isinstance(excluded, list) and len(excluded) >= len(field.options):
+                    raise ValueError("Keep at least one answer for the peer review")
     run_interaction.answer(run, instance, value)
     schedule(run)
     return snapshot(run)
@@ -241,23 +303,20 @@ def answer(run: str, instance: str, value: AnswerRequest) -> RunSnapshot:
 
 def retry(run: str, revision: str) -> RunSnapshot:
     with storage._storage_lock:
-        state = snapshot(run)
+        current = snapshot(run)
         record = _record(run)
-        consent = record["basic_run"]["consent"]
-        if revision in consent.values():
-            # A durable consent may survive a crash before its worker starts.
-            # Only the same, still-current attempt may recover that handoff.
-            if state.retry is not None and state.retry.revision == revision:
-                _start(run)
-                return snapshot(run)
-            return state
-        if state.retry is None or state.retry.revision != revision:
+        state = record["basic_run"]
+        accepted = revision in state["consents"]
+        if current.retry is None or current.retry.revision != revision:
+            if accepted:
+                return current  # A repeated request whose attempt already ran.
             raise ValueError("Retry revision is stale; reload the run")
-        consent[state.retry.operation] = revision
-        record["basic_run"].update(consent=consent, lifecycle="queued", error=None)
-        run_admission._write(record)
-        # Consent authorizes one saved attempt, never automatic future retries.
-        _start(run)
+        if not accepted:
+            for call in _uncertain(state).values():
+                call["consent"] = True
+            state["consents"].append(revision)
+            run_admission._write(record)
+        schedule(run)
     return snapshot(run)
 
 
@@ -298,234 +357,156 @@ def export(run: str) -> str:
     )
 
 
-def _save_stage(run: str, stage: str, result: Any) -> None:
-    with storage._storage_lock:
+def _fail(run: str, error: str) -> None:
+    # A run cancelled or deleted meanwhile keeps that state.
+    with suppress(LookupError, ValueError, RuntimeError), storage._storage_lock:
         record = run_admission.get_prepared(run)
-        storage.update_assistant_message(record["conversation_id"], 1, {stage: result})
-
-
-async def _synthesize(run: str) -> None:
-    record = _record(run)
-    basic = record["basic_run"]
-    saved = basic.get("synthesis")
-    if saved is None:
-        ranks = run_stage2_results.load_complete_results(run)
-        policy = record["pre_query_policy"]
-        active = set(record["response_review_policy"]["active_models"])
-        members = [
-            {"model": r.model, "response": r.content}
-            for r in run_stage1_results.load_complete_results(run)
-            if r.model in active
-        ]
-        reviews = [
-            {
-                "model": r.model,
-                "ranking": r.content,
-                "parsed_ranking": list(r.parsed_ranking),
-            }
-            for r in ranks.reviewers
-        ]
-        messages = council.build_stage3_messages(
-            policy["user_query"],
-            members,
-            reviews,
-            ranks.label_to_model,
-            aggregate_rankings=[
-                r.model_dump(exclude_none=True) for r in ranks.aggregate
-            ],
-            prompt_modifier=policy["system_prompt_modifier"],
-            skills_context=record["skill_plan"]["stage3"]["text"],
-        )
-        model = config.CHAIRMAN_MODEL
-        limits = await model_context.model_limits(model)
-        budget = council_model_budgets._budget(
-            model, limits, config.OPENROUTER_MAX_TOKENS
-        )
-        if model_context.token_bound(messages) > budget.input_budget:
-            raise ValueError(
-                "Synthesis context exceeds the model budget; guarded reduction is not implemented"
-            )
-        payload = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": budget.output_budget,
-        }
-        if budget.reasoning:
-            payload["reasoning"] = {"effort": "high"}
-        saved = {
-            "endpoint": config.OPENROUTER_API_URL,
-            "timeout_seconds": 120.0,
-            "payload": payload,
-            "budget": budget.model_dump(),
-            "attempt": None,
-            "result": None,
-        }
-        _update(run, synthesis=saved)
-    if saved["result"] is None:
-        if saved["attempt"] and basic["consent"].get("stage3") != saved["attempt"]:
-            raise ValueError("Synthesis requires explicit retry")
-        if (
-            saved["endpoint"] != config.OPENROUTER_API_URL
-            or saved["payload"]["model"] != config.CHAIRMAN_MODEL
-        ):
-            raise ValueError("Synthesis configuration changed")
-        saved["attempt"] = str(uuid4())
-        _update(run, synthesis=saved)
-        provider = run_stage1_provider._provider(config.OPENROUTER_API_KEY, None)
-        with storage._storage_lock:
-            run_admission.get_prepared(run)
-            task = asyncio.create_task(
-                provider(
-                    endpoint=saved["endpoint"],
-                    timeout_seconds=saved["timeout_seconds"],
-                    payload=saved["payload"],
-                )
-            )
-            run_cancellation._register(run, saved["attempt"], task)
-        try:
-            result = run_stage1_execution.MemberResponse.model_validate(await task)
-            # A length stop is a known provider reply, not an interrupted call.
-            # Save it before reporting failure so restart cannot offer a replay.
-            saved["result"] = result.model_dump(mode="json")
-            _update(run, synthesis=saved)
-        finally:
-            with storage._storage_lock:
-                run_cancellation._release(run, saved["attempt"])
-    else:
-        result = run_stage1_execution.MemberResponse.model_validate(saved["result"])
-    if result.finish_reason == "length":
-        raise ValueError(
-            "Synthesis reached the model's output limit. Saved answers and reviews "
-            "are available; basic runs do not continue truncated synthesis."
-        )
-    _save_stage(
-        run,
-        "stage3",
-        {
-            "model": saved["payload"]["model"],
-            "response": result.content,
-            "finish_reason": result.finish_reason,
-            "usage": result.usage,
-        },
-    )
-    _update(run, lifecycle="complete", stage="complete", error=None)
-
-
-async def _roster(run: str, stage: str, revision: int) -> None:
-    record = _record(run)
-    provider = run_stage1_provider._provider(config.OPENROUTER_API_KEY, None)
-    executor = run_stage1_execution if stage == "stage1" else run_stage2_execution
-    requests = record[stage + "_inputs"]["requests"]
-    outcomes = await asyncio.gather(
-        *(
-            executor.execute(
-                run,
-                request["model"],
-                provider,
-                provider_key=f"openrouter-{stage}-v1",
-                expected_revision=revision,
-                retry_token=record["basic_run"]["consent"].get(
-                    stage + ":" + request["model"]
-                ),
-            )
-            for request in requests
-        ),
-        return_exceptions=True,
-    )
-    # Save completed siblings even if another member failed or was truncated.
-    field = "response" if stage == "stage1" else "ranking"
-    evidence = [
-        {
-            "model": request["model"],
-            field: result.content,
-            "finish_reason": result.finish_reason,
-            "usage": result.usage,
-        }
-        for request, result in zip(requests, outcomes)
-        if isinstance(result, run_stage1_execution.MemberResponse)
-    ]
-    _save_stage(run, stage, evidence)
-    for result in outcomes:
-        if isinstance(result, BaseException):
-            raise result
-        if result.finish_reason != "stop":
-            raise ValueError(
-                "A member needs a continuation; basic runs retain partial evidence but do not continue automatically"
-            )
+        record["basic_run"].update(lifecycle="failed", error=error)
+        run_admission._write(record)
 
 
 async def _drive(run: str) -> None:
     try:
-        if requirements():
-            raise ValueError("Backend settings no longer support basic runs")
-        _update(run, lifecycle="running", error=None)
-        interaction = run_interaction._validate_record(_record(run))
-        if interaction.revision < 3:
-            if interaction.revision == 0:
-                run_skill_provenance.bind_explicit_skills(run)
-                run_skill_snapshot.persist(run, expected_revision=0)
-            durable_prequery.advance(run, expected_revision=interaction.revision)
-            interaction = run_interaction._validate_record(_record(run))
-            if interaction.revision < 3:
-                return
-        record = _record(run)
-        if "stage1_inputs" not in record:
-            prequery_policy.bind(run, expected_revision=3)
-            run_skill_plan.bind(run, expected_revision=3)
-            council_selection.bind(run, expected_revision=3)
-            council_request_policy.bind(run, expected_revision=3)
-            await council_model_budgets.bind(run, expected_revision=3)
-            run_stage1_inputs.bind(run, expected_revision=3)
-        if interaction.revision == 3:
-            _update(run, stage="stage1")
-            await _roster(run, "stage1", 3)
-            members = run_stage1_results.load_complete_results(run)
-            _save_stage(
-                run,
-                "stage1",
-                [{"model": r.model, "response": r.content} for r in members],
-            )
-            durable_response_review.advance(run, expected_revision=3)
-            return
-        if interaction.revision < 6:
-            durable_response_review.advance(run, expected_revision=interaction.revision)
-            interaction = run_interaction._validate_record(_record(run))
-            if interaction.revision < 6:
-                return
-        record = _record(run)
-        if "stage2_inputs" not in record:
-            response_review_policy.bind(run, expected_revision=6)
-            run_stage2_inputs.bind(run, expected_revision=6)
-        _update(run, stage="stage2")
-        await _roster(run, "stage2", 6)
-        ranks = run_stage2_results.load_complete_results(run)
-        if not ranks.aggregate:
-            raise ValueError("No valid peer rankings; synthesis was not started")
-        _save_stage(
-            run,
-            "stage2",
-            [
-                {
-                    "model": r.model,
-                    "ranking": r.content,
-                    "parsed_ranking": list(r.parsed_ranking),
-                }
-                for r in ranks.reviewers
-            ],
-        )
-        _update(run, stage="stage3")
-        await _synthesize(run)
-    except asyncio.CancelledError:
+        await _consult(run)
+    except (
+        asyncio.CancelledError,
+        run_admission.AdmissionCancelled,
+        run_admission.AdmissionDeleted,
+    ):
         pass
-    except Exception as exc:
-        # Never persist provider diagnostics, credentials, or arbitrary exception text.
-        try:
-            message = "Run stopped; inspect saved stages and retry only if a retry notice is present."
-            if type(exc) is ValueError:
-                message = str(exc)
-            _update(run, lifecycle="failed", error=message)
-        except (ValueError, RuntimeError):
-            pass
+    except run_ledger.RunStopped as stop:
+        if stop.error:
+            _fail(run, stop.error)
+    except Exception:
+        # Exception text may carry provider details; only the backend log gets it.
+        traceback.print_exc()
+        _fail(
+            run,
+            "The run stopped unexpectedly; the backend log has the details. "
+            "Saved stages are available, and resuming repeats no finished call.",
+        )
+
+
+async def _consult(run: str) -> None:
+    """Run the workflow until it finishes or needs its user."""
+    record = _record(run)
+    request, state = record["request"], record["basic_run"]
+    message: dict[str, Any] = {}  # Stage results that are not saved yet.
+    answers: asyncio.Queue[PromptResponse] = asyncio.Queue()
+    asked = 0
+
+    def save(**values: Any) -> None:
+        # ponytail: rewrites the whole receipt each time; split the replies out if
+        # receipts ever reach many megabytes.
+        state.update(values)
+        with storage._storage_lock:
+            # Refuses a cancelled or deleted run, so nothing more is sent for it.
+            current = run_admission.get_prepared(run)
+            current["basic_run"] = state
+            run_admission._write(current)
+            if message:
+                storage.update_assistant_message(
+                    current["conversation_id"], current["assistant_index"], message
+                )
+                message.clear()
+
+    # While earlier steps replay, updates only collect here. The ledger saves them
+    # with the first new call, so a client never sees the run go backwards.
+    ledger = run_ledger.Ledger(state["calls"], save)
+
+    async def on_update(updates: dict[str, Any]) -> None:
+        metadata = {
+            key: value
+            for key, value in (updates.get("metadata") or {}).items()
+            if key not in _WEB_ONLY_METADATA
+        }
+        message.update({k: v for k, v in updates.items() if k != "metadata"})
+        if metadata:
+            message["metadata"] = {**message.get("metadata", {}), **metadata}
+        if ledger.live and message:
+            save()
+
+    async def on_status(stage: str) -> None:
+        if stage == "interactive":
+            return
+        state["stage"] = stage
+        if context.skills_runtime is not None:
+            # Later edits to the skill library must not change this run's prompts.
+            state["skills"] = asdict(context.skills_runtime)
+        if ledger.live:
+            save()
+
+    async def on_event(event: dict[str, Any]) -> None:
+        nonlocal asked
+        if event["type"] == "stage_progress":
+            state["progress"][event["stage"]] = {
+                key: event["progress"][key] for key in ("total", "completed", "failed")
+            }
+            if ledger.live:
+                save()
+        elif event["type"] == "interactive_prompt":
+            prompt = PromptSchema.model_validate(
+                {key: value for key, value in event.items() if key != "session_id"}
+            )
+            prompts = run_interaction._validate_record(_record(run)).prompts
+            asked += 1
+            if asked > len(prompts):
+                save()
+                _ask(run, prompt, prompts)
+                raise run_ledger.RunStopped
+            entry = prompts[asked - 1]
+            if entry.instance.prompt != prompt:
+                raise run_ledger.RunStopped(run_ledger.DIVERGED)
+            if entry.answer is None:
+                raise run_ledger.RunStopped
+            answers.put_nowait(
+                PromptResponse(
+                    prompt.prompt_id, entry.answer.responses, entry.answer.skipped
+                )
+            )
+
+    context = FlowContext(
+        trace=TraceCollector(),
+        callbacks=FlowCallbacks(on_event, on_update, on_status),
+        negative_enabled=state["settings"]["NEGATIVE_MODE_ENABLED"],
+        deliberation_enabled=state["settings"]["DELIBERATION_ENABLED"],
+        interactive_enabled=True,
+        prompt_refinement_enabled=request["refine"],
+        interactive_queue=answers,
+        session_id=run,
+        skill_ids=request["skill_ids"],
+        skills_runtime=SkillsRuntime(**state["skills"]) if state["skills"] else None,
+    )
+    run_ledger.active.set(ledger)  # Visible only to this task and those it starts.
+    save(lifecycle="running", error=None)
+    try:
+        result = await run_council_graph(
+            request["content"], request["negative_prompt"], context
+        )
+    except RuntimeError:
+        if state["stage"] != "stage3":
+            raise
+        # The chairman replied, but the workflow could not use the reply.
+        raise run_ledger.RunStopped(
+            "Synthesis did not fit the chairman model's context or output limit. "
+            "Saved answers and reviews are available."
+        ) from None
+    if result.get("error"):
+        raise run_ledger.RunStopped(result["error"])
+    save(lifecycle="complete", stage="complete")
+
+
+def _ask(run: str, prompt: PromptSchema, earlier: list[Any]) -> None:
+    """Save the exact question before the worker is released."""
+    if earlier and earlier[-1].phase == "answered":
+        run_interaction.advance(run, str(earlier[-1].instance.instance_id), _REPLAY)
+    run_interaction.put_prompt(
+        run,
+        PromptInstance(run_id=run, instance_id=uuid4(), prompt=prompt),
+        _REPLAY,
+        # Every earlier question is consumed, which counts three revisions each.
+        expected_revision=3 * len(earlier),
+    )
 
 
 async def shutdown() -> None:

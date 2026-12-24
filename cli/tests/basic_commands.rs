@@ -90,7 +90,7 @@ async fn real_backend_commands_complete_and_reopen_without_keychain_or_providers
         3
     );
     let http = reqwest::Client::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let mut state = commands::read(&mut client, run, None).await.unwrap();
         for _ in 0..100 {
             if state.pending_prompt.is_some() {

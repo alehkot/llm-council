@@ -596,7 +596,10 @@ async def _resolve_skill_selection(
                         if candidate_id in by_index
                     }
                 )
-                reasons_by_id = router.get("reasons") or {}
+                reasons_by_id = {
+                    int(key): value
+                    for key, value in (router.get("reasons") or {}).items()
+                }
                 for candidate_id in router.get("selected") or []:
                     if candidate_id not in by_index:
                         continue

@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from . import run_ledger
 from .config import TYPESAFE_API_KEY, TYPESAFE_MODEL
 from .trace import TraceCollector
 
@@ -23,6 +24,21 @@ async def select_relevant(
     Errors return the existing router failure contract so the flow's deterministic
     fallback remains responsible for recovery. Never log provider bodies or keys.
     """
+    return await run_ledger.call(
+        stage,
+        TYPESAFE_MODEL,
+        [user_query, candidates, limit],
+        lambda: _score(user_query, candidates, limit, stage, trace),
+    )
+
+
+async def _score(
+    user_query: str,
+    candidates: dict[int, dict[str, Any]],
+    limit: int,
+    stage: str,
+    trace: TraceCollector | None,
+) -> dict[str, Any]:
     result: dict[str, Any] = {
         "selected": [],
         "reasons": {},

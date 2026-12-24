@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from . import run_ledger
+from .acp_client import AgentError
 from .config import (
     CHAIRMAN_MODEL,
     SYNTHESIS_AGENT_DIR,
@@ -110,11 +112,20 @@ async def synthesize(
             "usage": result["usage"],
             "workspace": str(workspace),
         }
+    return await run_ledger.call(
+        "stage3",
+        f"{backend}-cli",
+        artifacts,
+        lambda: _synthesize_with_cli(backend, artifacts),
+    )
+
+
+async def _synthesize_with_cli(
+    backend: str, artifacts: dict[str, Any]
+) -> dict[str, Any]:
     executable = shutil.which(backend)
     if not executable:
-        raise RuntimeError(
-            f"Synthesis CLI {backend!r} is not installed or not on PATH."
-        )
+        raise AgentError(f"Synthesis CLI {backend!r} is not installed or not on PATH.")
     workspace = await asyncio.to_thread(export_workspace, artifacts)
     prompt = "Read AGENTS.md and README.md in this workspace, then synthesize the council evidence."
     result_path = workspace / "result.md"
@@ -214,7 +225,7 @@ async def synthesize(
         if not content.strip():
             raise ValueError("CLI returned an empty result")
     except (OSError, ValueError, asyncio.TimeoutError) as exc:
-        raise RuntimeError(
+        raise AgentError(
             f"{backend} synthesis failed ({type(exc).__name__}); evidence and logs: {workspace}"
         ) from exc
     return {

@@ -45,13 +45,12 @@ async def inspect(
         state = call(basic_runs.snapshot, str(run))
         if state.cursor != cursor or monotonic() >= deadline:
             return state
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.5)  # Each check reads the whole saved run.
 
 
 @router.post("/{run}/resume")
 async def resume(run: UUID) -> Any:
-    call(basic_runs.schedule, str(run))
-    return call(basic_runs.snapshot, str(run))
+    return call(basic_runs.resume, str(run))
 
 
 @router.post("/{run}/answers/{instance}")

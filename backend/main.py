@@ -393,7 +393,7 @@ async def get_config():
     return {
         "cli_api_version": CLI_API_VERSION,
         "cli_basic_api_version": 1,
-        "cli_basic_requirements": basic_runs.requirements(),
+        "cli_basic_requirements": [],  # Every model backend and stage is supported.
         "negative_mode_enabled": NEGATIVE_MODE_ENABLED,
         "deliberation_enabled": DELIBERATION_ENABLED,
         "interactive_mode_enabled": INTERACTIVE_MODE_ENABLED,
