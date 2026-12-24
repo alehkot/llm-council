@@ -147,6 +147,11 @@ class ACPClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(profile["config/config.json"]["userSettings"]["useAiCredits"])
         self.assertFalse(profile["antigravity-cli/settings.json"]["useG1Credits"])
 
+    async def test_antigravity_accepts_a_pro_trial(self) -> None:
+        with self.launch("agy_trial"):
+            result = await acp_client.query_model("agy/native-default", [])
+        self.assertEqual(result["auth_kind"], "account")
+
     async def test_antigravity_rejects_unverified_identity_tier_and_login(self) -> None:
         for scenario in ("agy_wrong_identity", "agy_wrong_tier", "agy_auth_required"):
             with self.subTest(scenario=scenario), self.launch(scenario):

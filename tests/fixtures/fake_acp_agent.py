@@ -121,6 +121,8 @@ def main() -> None:
                             "id": "g1-pro-tier",
                             "name": "Free"
                             if scenario == "agy_wrong_tier"
+                            else "Google AI Pro · Trial"
+                            if scenario == "agy_trial"
                             else "Google AI Pro",
                         }
                     }

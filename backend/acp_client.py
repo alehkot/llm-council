@@ -323,6 +323,7 @@ async def _run(agent: str, native_model: str, prompt: str) -> dict[str, Any]:
                 tier = (session.field_meta or {}).get("antigravity", {}).get("tier", {})
                 if not tier.get("id") or tier.get("name") not in {
                     "Google AI Pro",
+                    "Google AI Pro · Trial",
                     "Google AI Ultra",
                 }:
                     raise AgentError(
