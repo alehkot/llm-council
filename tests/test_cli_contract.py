@@ -45,6 +45,10 @@ class CliContractTests(unittest.TestCase):
         request = CreateRunRequest.model_validate(payload)
         self.assertEqual(request.model_dump(mode="json"), payload)
         self.assertEqual(payload, fixture("create"))
+        # Both are left out of a request for the usual council.
+        payload |= {"brainstorm_rounds": 5, "skip_shortlist": True}
+        request = CreateRunRequest.model_validate(payload)
+        self.assertEqual(request.model_dump(mode="json"), payload)
 
     def test_unicode_limits_count_code_points_not_utf8_bytes(self) -> None:
         payload = fixture("create")
@@ -94,6 +98,10 @@ class CliContractTests(unittest.TestCase):
             {"model": "unapproved-override"},
             {"skill_ids": ["example", "example"]},
             {"skill_ids": ["../example"]},
+            {"brainstorm_rounds": 6},
+            {"brainstorm_rounds": "2"},
+            {"brainstorm_rounds": True},
+            {"skip_shortlist": 1},
         ]
         for changes in invalid:
             with self.subTest(changes=changes), self.assertRaises(ValidationError):

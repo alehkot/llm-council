@@ -73,6 +73,22 @@ pub struct Ask {
     /// Concerns the critique stage should check. Needs negative mode on the backend.
     #[arg(long)]
     pub negative_prompt: Option<String>,
+    /// Collect many ideas instead of one answer: rounds of new ideas from every
+    /// member, then the chairman grooms them and shortlists the best five. 1 to 5
+    /// rounds; 2 if you give no number.
+    #[arg(
+        long,
+        value_name = "ROUNDS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "2",
+        value_parser = clap::value_parser!(u8).range(1..=5),
+        conflicts_with = "negative_prompt"
+    )]
+    pub brainstorm: Option<u8>,
+    /// Return every idea of a brainstorm instead of the chairman's best five.
+    #[arg(long, requires = "brainstorm")]
+    pub no_shortlist: bool,
     /// Installed skill to use (see 'council skills'); repeat for several.
     #[arg(long = "skill")]
     pub skill_ids: Vec<String>,
@@ -87,6 +103,8 @@ pub enum Stage {
     Reviews,
     Negative,
     Deliberation,
+    /// A brainstorm's groomed ideas and the chairman's shortlist.
+    Ideas,
     All,
 }
 

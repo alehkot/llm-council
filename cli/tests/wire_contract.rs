@@ -44,6 +44,10 @@ fn create_defaults_match_materialized_backend_request() {
     expected["skill_ids"] = json!([]);
     expected["refine"] = json!(false);
     assert_eq!(serde_json::to_value(request).unwrap(), expected);
+    expected["brainstorm_rounds"] = json!(5);
+    expected["skip_shortlist"] = json!(true);
+    let request: CreateRunRequest = serde_json::from_value(expected.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), expected);
 }
 
 #[test]
@@ -70,6 +74,9 @@ fn create_does_not_coerce_primitives_or_null_defaults() {
         ("refine", Value::Null),
         ("skill_ids", Value::Null),
         ("negative_prompt", json!(false)),
+        ("brainstorm_rounds", json!("2")),
+        ("brainstorm_rounds", json!(6)),
+        ("skip_shortlist", json!("true")),
     ] {
         let mut value = minimal_create();
         value[field] = invalid;

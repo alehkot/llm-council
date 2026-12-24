@@ -429,6 +429,8 @@ mod sync_tests {
             negative_prompt: None,
             skill_ids: vec![],
             refine: false,
+            brainstorm_rounds: 0,
+            skip_shortlist: false,
             interaction_policy: InteractionPolicy::Persistent,
             recovery_policy: RecoveryPolicy::ExplicitRetry,
         };

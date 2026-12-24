@@ -14,6 +14,10 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 4.  **Deliberation (Optional)**: Models can revise their answers based on peer feedback.
 5.  **Stage 3: Synthesis**: A Chairman model synthesizes the final answer using all prior context.
 
+**Brainstorm mode** (`brainstorm_rounds` 1-5 on a question; 0 is the workflow above) diverges
+instead. Rounds of ideas, then grooming and a shortlist by the Chairman, replace steps 1-4, and
+step 5 writes up the shortlist as separate options. `skip_shortlist` returns every idea.
+
 ## 2. Technology Stack
 
 ### Backend (`backend/`)
@@ -44,6 +48,7 @@ llm-council/
 │   ├── main.py                # FastAPI entry point & API routes
 │   ├── config.py              # Environment configuration
 │   ├── council.py             # Deliberation & Synthesis logic
+│   ├── brainstorm.py          # Ideas, grooming & shortlist (brainstorm mode)
 │   ├── consultation_manager.py # Async task orchestration
 │   ├── langgraph_flow.py      # LangGraph workflow definition
 │   └── storage.py             # JSON file persistence

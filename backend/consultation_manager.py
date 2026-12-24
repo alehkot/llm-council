@@ -53,6 +53,9 @@ class ConsultationStatus(str, Enum):
     NEGATIVE = "negative"
     STAGE2 = "stage2"
     DELIBERATION = "deliberation"
+    BRAINSTORM = "brainstorm"
+    GROOMING = "grooming"
+    SHORTLIST = "shortlist"
     STAGE3 = "stage3"
     COMPLETE = "complete"
     FAILED = "failed"
@@ -331,6 +334,14 @@ class ConsultationManager:
             existing={"status": ConsultationStatus.PENDING.value},
             skill_ids=skill_ids,
         )
+        job = consultation_journal.get_job(consultation_id) or {}
+        if job.get("brainstorm_rounds"):
+            # The message keeps the mode from here on, also across restarts.
+            metadata["brainstorm"] = {
+                "rounds": job["brainstorm_rounds"],
+                "rounds_done": 0,
+                "skip_shortlist": job["skip_shortlist"],
+            }
         assistant_index = storage.add_assistant_placeholder(
             conversation_id,
             metadata=metadata,
@@ -1186,6 +1197,8 @@ class ConsultationManager:
         content: str,
         negative_prompt: Optional[str] = None,
         skill_ids: Optional[List[str]] = None,
+        brainstorm_rounds: int = 0,
+        skip_shortlist: bool = False,
     ) -> Dict[str, Any]:
         """
         Submit a message for consultation.
@@ -1243,6 +1256,8 @@ class ConsultationManager:
                     negative_prompt,
                     status="queued",
                     skill_ids=selected_skill_ids,
+                    brainstorm_rounds=brainstorm_rounds,
+                    skip_shortlist=skip_shortlist,
                 )
                 self._queues.setdefault(conversation_id, []).append(queued)
                 return {
@@ -1259,6 +1274,8 @@ class ConsultationManager:
                 negative_prompt,
                 status=ConsultationStatus.PENDING.value,
                 skill_ids=selected_skill_ids,
+                brainstorm_rounds=brainstorm_rounds,
+                skip_shortlist=skip_shortlist,
             )
             state = self._create_started_state(
                 consultation_id,
@@ -1620,14 +1637,7 @@ class ConsultationManager:
                     async_mode=True,
                 )
 
-            status_map = {
-                "interactive": ConsultationStatus.INTERACTIVE,
-                "stage1": ConsultationStatus.STAGE1,
-                "negative": ConsultationStatus.NEGATIVE,
-                "stage2": ConsultationStatus.STAGE2,
-                "deliberation": ConsultationStatus.DELIBERATION,
-                "stage3": ConsultationStatus.STAGE3,
-            }
+            status_map = {status.value: status for status in ConsultationStatus}
 
             async def set_status(stage: str) -> None:
                 mapped = status_map.get(stage)
@@ -1694,6 +1704,7 @@ class ConsultationManager:
             restored_responses = deserialize_prompt_responses(
                 resume_payload.get("collected_responses"),
             )
+            board = (state.metadata or {}).get("brainstorm") or {}
             context = FlowContext(
                 trace=trace,
                 callbacks=callbacks,
@@ -1716,6 +1727,8 @@ class ConsultationManager:
                 cancel_requested=state.cancel_event.is_set,
                 resume_metadata=resume_payload,
                 skill_ids=list(state.skill_ids),
+                brainstorm_rounds=board.get("rounds", 0),
+                skip_shortlist=board.get("skip_shortlist", False),
             )
             if restored_responses:
                 context.refresh_interactive_config()

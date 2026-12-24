@@ -184,6 +184,8 @@ fn prepare_from(
         negative_prompt: ask.negative_prompt.clone(),
         skill_ids: skills,
         refine: ask.refine,
+        brainstorm_rounds: ask.brainstorm.unwrap_or(0),
+        skip_shortlist: ask.no_shortlist,
         interaction_policy: InteractionPolicy::Persistent,
         recovery_policy: RecoveryPolicy::ExplicitRetry,
     })

@@ -18,6 +18,7 @@ fn parses_planned_command_forms_without_enabling_execution() {
         vec!["ask", "Compare options"],
         vec!["ask", "--file", "question.md", "--refine", "--detach"],
         vec!["ask", "-", "--skill", "one", "--skill", "two"],
+        vec!["ask", "--brainstorm=5", "Compare options"],
         vec!["ask"],
         vec!["resume", RUN],
         vec!["show", RUN, "--stage", "all"],
@@ -42,9 +43,31 @@ fn rejects_ambiguous_input_missing_run_and_unknown_stage() {
         vec!["show", RUN, "--stage", "synthesiss"],
         vec!["export", RUN],
         vec!["ask", "text", "--api-key", "not-a-real-key"],
+        vec!["ask", "text", "--brainstorm=0"],
+        vec!["ask", "text", "--brainstorm=6"],
+        vec!["ask", "text", "--brainstorm", "--negative-prompt", "Costs"],
+        vec!["ask", "text", "--no-shortlist"],
     ] {
         assert!(Cli::try_parse_from(std::iter::once("council").chain(args)).is_err());
     }
+}
+
+#[test]
+fn brainstorm_without_a_number_does_not_take_the_question() {
+    let args = [
+        "council",
+        "ask",
+        "--no-shortlist",
+        "--brainstorm",
+        "3 ovens?",
+    ];
+    let parsed = Cli::try_parse_from(args).unwrap();
+    let Command::Ask(ask) = parsed.command else {
+        panic!("expected ask")
+    };
+    assert_eq!(ask.brainstorm, Some(2));
+    assert!(ask.no_shortlist);
+    assert_eq!(ask.question.as_deref(), Some("3 ovens?"));
 }
 
 #[test]

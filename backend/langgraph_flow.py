@@ -24,7 +24,9 @@ from typing import (
 from langgraph.graph import END, START, StateGraph
 
 from . import skills, storage
+from .brainstorm import collect_ideas, groom_ideas, shortlist_ideas, write_up_ideas
 from .config import (
+    CHAIRMAN_MODEL,
     COUNCIL_MODELS,
     DELIBERATION_ENABLED,
     INTERACTIVE_MODE_ENABLED,
@@ -178,6 +180,8 @@ class FlowContext:
     resume_metadata: Dict[str, Any] = field(default_factory=dict)
     skill_ids: List[str] = field(default_factory=list)
     skills_runtime: Optional[SkillsRuntime] = None
+    brainstorm_rounds: int = 0  # 0 is the usual council.
+    skip_shortlist: bool = False
 
     async def emit_event(self, payload: Dict[str, Any]) -> None:
         await self.callbacks.emit(payload)
@@ -1362,6 +1366,86 @@ def build_council_graph(context: FlowContext):
             "metadata": _state_metadata_with_skills(context, state),
         }
 
+    async def brainstorm_node(state: CouncilState) -> Dict[str, Any]:
+        """Collect, groom and shortlist ideas. A resumed run skips finished steps."""
+        if context.is_cancelled():
+            return _cancel_state()
+        await _ensure_skills_runtime(context, state)
+        metadata = _state_metadata_with_skills(context, state)
+        question = state["user_query"]
+        rounds = context.brainstorm_rounds
+        ideas_by_model = state.get("stage1") or []
+        board = {"rounds_done": 0, **(metadata.get("brainstorm") or {})}
+        board |= {"rounds": rounds, "skip_shortlist": context.skip_shortlist}
+
+        async def step(
+            stage: str,
+            models: List[str],
+            work: Callable[..., Awaitable[Any]],
+            *args: Any,
+        ) -> Any:
+            await context.set_status(stage)
+            context.trace.begin_stage(stage, label=stage.capitalize())
+            await context.init_stage_progress(stage, models)
+            result = await work(
+                *args, trace=context.trace, progress=context.progress_callback(stage)
+            )
+            context.trace.end_stage(stage)
+            return result
+
+        async def save(**updates: Any) -> None:
+            board.update(updates)
+            await context.update_message(
+                {"stage1": ideas_by_model, "metadata": {"brainstorm": dict(board)}}
+            )
+
+        for number in range(board["rounds_done"] + 1, rounds + 1):
+            ideas_by_model = await step(
+                "brainstorm",
+                COUNCIL_MODELS,
+                collect_ideas,
+                COUNCIL_MODELS,
+                question,
+                ideas_by_model,
+                number,
+                rounds,
+                _stage1_system_prompt(context),
+            )
+            if context.is_cancelled():
+                return _cancel_state()
+            if all(entry["failed"] for entry in ideas_by_model):
+                await context.update_message({"stage1": ideas_by_model})
+                return {"error": "All models failed to respond. Please try again."}
+            await save(rounds_done=number)
+        if "ideas" not in board:
+            ideas = await step(
+                "grooming",
+                [CHAIRMAN_MODEL],
+                groom_ideas,
+                CHAIRMAN_MODEL,
+                question,
+                ideas_by_model,
+            )
+            if context.is_cancelled():
+                return _cancel_state()
+            await save(ideas=ideas)
+        if "shortlist" not in board and not context.skip_shortlist:
+            result = await step(
+                "shortlist",
+                [CHAIRMAN_MODEL],
+                shortlist_ideas,
+                CHAIRMAN_MODEL,
+                question,
+                board["ideas"],
+            )
+            if context.is_cancelled():
+                return _cancel_state()
+            await save(**result)
+        return {
+            "stage1": ideas_by_model,
+            "metadata": {**metadata, "brainstorm": board},
+        }
+
     async def response_review_node(state: CouncilState) -> Dict[str, Any]:
         if not context.interactive_enabled:
             return {}
@@ -1716,22 +1800,33 @@ def build_council_graph(context: FlowContext):
         effective_mode = _normalize_synthesis_mode(synthesis_mode)
         prompt_modifier = _stage3_prompt_modifier(context)
         try:
-            stage3_result = await stage3_synthesize_final(
-                user_query=state["user_query"],
-                stage1_results=responses_for_synthesis,
-                stage2_results=state.get("stage2", []),
-                label_to_model=state.get("label_to_model", {}),
-                negative_context=state.get("negative"),
-                aggregate_gap_scores=state.get("aggregate_gap_scores"),
-                aggregate_rankings=state.get("aggregate_rankings"),
-                labels=state.get("labels"),
-                trace=context.trace,
-                prompt_modifier=prompt_modifier,
-                synthesis_mode=effective_mode,
-                using_deliberation_revisions=using_deliberation_revisions,
-                progress=context.progress_callback("stage3"),
-                skills_context=_skills_stage3_block(context),
-            )
+            if context.brainstorm_rounds:
+                effective_mode = "brainstorm"
+                stage3_result = await write_up_ideas(
+                    state["user_query"],
+                    state["metadata"]["brainstorm"],
+                    _skills_stage3_block(context),
+                    prompt_modifier,
+                    trace=context.trace,
+                    progress=context.progress_callback("stage3"),
+                )
+            else:
+                stage3_result = await stage3_synthesize_final(
+                    user_query=state["user_query"],
+                    stage1_results=responses_for_synthesis,
+                    stage2_results=state.get("stage2", []),
+                    label_to_model=state.get("label_to_model", {}),
+                    negative_context=state.get("negative"),
+                    aggregate_gap_scores=state.get("aggregate_gap_scores"),
+                    aggregate_rankings=state.get("aggregate_rankings"),
+                    labels=state.get("labels"),
+                    trace=context.trace,
+                    prompt_modifier=prompt_modifier,
+                    synthesis_mode=effective_mode,
+                    using_deliberation_revisions=using_deliberation_revisions,
+                    progress=context.progress_callback("stage3"),
+                    skills_context=_skills_stage3_block(context),
+                )
         except Exception as exc:
             context.trace.end_stage("stage3", error=str(exc))
             raise
@@ -1773,10 +1868,14 @@ def build_council_graph(context: FlowContext):
 
         return {"stage3": stage3_with_versions, "metadata": merged_metadata}
 
+    first_stage = "brainstorm" if context.brainstorm_rounds else "stage1"
+
     def _route_from_start(state: CouncilState) -> str:
         if context.is_resume:
             if _has_stage3(state):
                 return "end"
+            if context.brainstorm_rounds and _has_stage1(state):
+                return "brainstorm"
             if _has_deliberation_results(state):
                 if (
                     context.interactive_enabled
@@ -1811,18 +1910,21 @@ def build_council_graph(context: FlowContext):
                 and "pre_query_config" not in context.collected_responses
             ):
                 return "pre_query"
-            return "stage1"
+            return first_stage
         return "title"
 
     def _route_after_title(state: CouncilState) -> str:
         if context.interactive_enabled:
             return "pre_query"
-        return "stage1"
+        return first_stage
 
     def _route_after_pre_query(state: CouncilState) -> str:
         if state.get("error"):
             return "end"
-        return "stage1"
+        return first_stage
+
+    def _route_after_brainstorm(state: CouncilState) -> str:
+        return "end" if state.get("error") else "stage3"
 
     def _route_after_stage1(state: CouncilState) -> str:
         if state.get("error"):
@@ -1873,6 +1975,7 @@ def build_council_graph(context: FlowContext):
 
     builder.add_node("pre_query", pre_query_node)
     builder.add_node("stage1", stage1_node)
+    builder.add_node("brainstorm", brainstorm_node)
     builder.add_node("response_review", response_review_node)
     builder.add_node("negative", negative_node)
     builder.add_node("stage2", stage2_node)
@@ -1888,6 +1991,7 @@ def build_council_graph(context: FlowContext):
             "title": "title",
             "pre_query": "pre_query",
             "stage1": "stage1",
+            "brainstorm": "brainstorm",
             "response_review": "response_review",
             "negative": "negative",
             "deliberation": "deliberation",
@@ -1903,6 +2007,7 @@ def build_council_graph(context: FlowContext):
         {
             "pre_query": "pre_query",
             "stage1": "stage1",
+            "brainstorm": "brainstorm",
         },
     )
     builder.add_conditional_edges(
@@ -1910,8 +2015,14 @@ def build_council_graph(context: FlowContext):
         _route_after_pre_query,
         {
             "stage1": "stage1",
+            "brainstorm": "brainstorm",
             "end": END,
         },
+    )
+    builder.add_conditional_edges(
+        "brainstorm",
+        _route_after_brainstorm,
+        {"stage3": "stage3", "end": END},
     )
     builder.add_conditional_edges(
         "stage1",

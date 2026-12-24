@@ -1,9 +1,11 @@
 """Offline API-to-disk council tests. Only provider/CLI boundaries are mocked."""
 
+import asyncio
 import json
 import os
 import socket
 import tempfile
+import threading
 import time
 import unittest
 from collections import Counter
@@ -173,6 +175,15 @@ class CouncilE2ETests(unittest.TestCase):
             )
         elif stage == "deliberation":
             content = f"REVISED {model}: compare total rental cost and track peak demand before buying."
+        elif stage in ("brainstorm", "grooming"):
+            content = (
+                "### 1. Share an oven\nRent idle hours.\n### 2. Sell dough\nNo oven."
+            )
+        elif stage == "shortlist":
+            content = "SHORTLIST:\n1. Idea 2\n2. Idea 1"
+        elif stage == "stage3":
+            self.assertIn("Sell dough", str(messages))
+            content = FINAL
         else:
             raise AssertionError(f"Unexpected model call: {stage}")
         return {
@@ -361,3 +372,120 @@ class CouncilE2ETests(unittest.TestCase):
         self.assertEqual(len(stage3["versions"]), 2)
         self.assertEqual(stage3["current"]["response"], FINAL)
         self.assertEqual(stage3["current"]["mode"], "comprehensive")
+
+    def test_a_queued_brainstorm_stays_a_brainstorm(self) -> None:
+        release = threading.Event()
+
+        async def held(*args, **kwargs):
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+            return await self.model_response(*args, **kwargs)
+
+        created = self.client.post("/api/conversations", json={})
+        url = f"/api/conversations/{created.json()['id']}"
+        with (
+            patch.object(council, "SYNTHESIS_BACKEND", "openrouter"),
+            patch.object(openrouter, "_query_model_once", held),
+        ):
+            for options, status in (
+                ({"brainstorm_rounds": 1}, "started"),
+                ({"brainstorm_rounds": 2, "skip_shortlist": True}, "queued"),
+            ):
+                sent = self.client.post(
+                    f"{url}/message", json={"content": QUESTION} | options
+                )
+                self.assertEqual(sent.json()["status"], status)
+            release.set()
+            deadline = time.monotonic() + 45
+            while True:
+                messages = self.client.get(url).json()["messages"]
+                if len(messages) == 4 and messages[-1]["stage3"]:
+                    break
+                self.assertLess(time.monotonic(), deadline, messages[-1])
+                time.sleep(0.05)
+        rounds = [message["metadata"]["brainstorm"] for message in messages[1::2]]
+        self.assertEqual([board["rounds_done"] for board in rounds], [1, 2])
+        calls = Counter(call[0] for call in self.calls)
+        self.assertEqual((calls["brainstorm"], calls["shortlist"]), (6, 1))
+        # The write-up does not name the ideas. Without a shortlist they are added.
+        answers = [
+            message["stage3"]["current"]["response"] for message in messages[1::2]
+        ]
+        self.assertEqual(answers[0], FINAL)
+        for title in ("### 1. Share an oven", "### 2. Sell dough"):
+            self.assertIn(title, answers[1])
+        for index, expected in enumerate(("1. Sell dough (idea 2)", "_Skipped, so")):
+            report = self.client.get(
+                f"{url}/export-markdown?message_index={index}"
+            ).text
+            self.assertIn(expected, report)
+            for absent in ("Stage 2", "Negative Mode", "Deliberation"):
+                self.assertNotIn(absent, report)
+
+    def test_brainstorm_continues_after_a_restart(self) -> None:
+        def stages() -> Counter:
+            counts = Counter(call[0] for call in self.calls)
+            self.calls.clear()
+            return counts
+
+        created = self.client.post("/api/conversations", json={})
+        url = f"/api/conversations/{created.json()['id']}"
+        body = {"content": QUESTION, "brainstorm_rounds": 2}
+        for wrong in ({"negative_prompt": "Costs"}, {"brainstorm_rounds": 6}):
+            refused = self.client.post(f"{url}/message", json=body | wrong)
+            self.assertIn(refused.status_code, (400, 422))
+        with patch.object(council, "SYNTHESIS_BACKEND", "openrouter"):
+            self.client.post(f"{url}/message", json=body)
+            self.manager._executor.shutdown(wait=True)
+            self.assertEqual(
+                stages(),
+                {
+                    "title": 1,
+                    "brainstorm": 4,
+                    "grooming": 1,
+                    "shortlist": 1,
+                    "stage3": 1,
+                },
+            )
+            conversation = self.client.get(url).json()
+            message = conversation["messages"][-1]
+            board = message["metadata"]["brainstorm"]
+            self.assertEqual(message["metadata"]["status"], "complete")
+            self.assertEqual(message["stage3"]["current"]["response"], FINAL)
+            self.assertEqual(board["shortlist"], [2, 1])
+            refused = self.client.post(
+                f"{url}/resynthesize",
+                json={"message_index": 0, "synthesis_mode": "consensus"},
+            )
+            self.assertEqual(refused.status_code, 400, refused.text)
+
+            # The backend stopped in the second round, in the chairman's choice, and in
+            # the grooming before a skipped shortlist.
+            groomed = {"rounds": 2, "rounds_done": 2, "ideas": board["ideas"]}
+            for status, saved_board, repeated, finished in (
+                (
+                    "brainstorm",
+                    {"rounds": 2, "rounds_done": 1},
+                    {"brainstorm": 2, "grooming": 1, "shortlist": 1},
+                    board,
+                ),
+                ("shortlist", groomed, {"shortlist": 1}, board),
+                (
+                    "grooming",
+                    {"rounds": 2, "rounds_done": 2, "skip_shortlist": True},
+                    {"grooming": 1},
+                    groomed | {"skip_shortlist": True},
+                ),
+            ):
+                message["stage3"] = None
+                message["metadata"]["status"] = status
+                message["metadata"]["brainstorm"] = saved_board
+                storage.save_conversation(conversation)
+                manager = object.__new__(consultation_manager.ConsultationManager)
+                manager._initialized = False
+                manager.__init__()
+                manager.restore_incomplete_consultations()
+                manager._executor.shutdown(wait=True)
+                self.assertEqual(stages(), {**repeated, "stage3": 1})
+                saved = self.client.get(url).json()["messages"][-1]
+                self.assertEqual(saved["metadata"]["brainstorm"], finished)

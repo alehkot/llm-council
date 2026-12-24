@@ -29,6 +29,8 @@ fn ask(question: Option<&str>) -> Ask {
         file: None,
         refine: false,
         negative_prompt: None,
+        brainstorm: None,
+        no_shortlist: false,
         skill_ids: vec![],
         detach: false,
     }
@@ -68,6 +70,10 @@ fn argument_preserves_exact_unicode_whitespace_and_policy() {
     a.negative_prompt = Some("  Costs\n".into());
     let r = prepare_with_stdin(&a, &config(), false, &mut Forbidden).unwrap();
     assert_eq!(r.negative_prompt.as_deref(), Some("  Costs\n"));
+    a = ask(Some("Question"));
+    (a.brainstorm, a.no_shortlist) = (Some(3), true);
+    let r = prepare_with_stdin(&a, &config(), false, &mut Forbidden).unwrap();
+    assert_eq!((r.brainstorm_rounds, r.skip_shortlist), (3, true));
 }
 #[test]
 fn file_reads_real_exact_content_without_stdin() {

@@ -79,8 +79,18 @@ pub struct CreateRunRequest {
     pub negative_prompt: Option<String>,
     pub skill_ids: Vec<Identifier>,
     pub refine: bool,
+    /// Rounds of a brainstorm; 0, which is never sent, is the usual council.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub brainstorm_rounds: u8,
+    /// Return every idea of a brainstorm. Never sent when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_shortlist: bool,
     pub interaction_policy: InteractionPolicy,
     pub recovery_policy: RecoveryPolicy,
+}
+
+fn is_zero(rounds: &u8) -> bool {
+    *rounds == 0
 }
 
 #[derive(Deserialize)]
@@ -93,6 +103,10 @@ struct RawCreateRunRequest {
     skill_ids: Vec<Identifier>,
     #[serde(default)]
     refine: bool,
+    #[serde(default)]
+    brainstorm_rounds: u8,
+    #[serde(default)]
+    skip_shortlist: bool,
     interaction_policy: InteractionPolicy,
     recovery_policy: RecoveryPolicy,
 }
@@ -105,6 +119,8 @@ impl TryFrom<RawCreateRunRequest> for CreateRunRequest {
             negative_prompt: raw.negative_prompt,
             skill_ids: raw.skill_ids,
             refine: raw.refine,
+            brainstorm_rounds: raw.brainstorm_rounds,
+            skip_shortlist: raw.skip_shortlist,
             interaction_policy: raw.interaction_policy,
             recovery_policy: raw.recovery_policy,
         };
@@ -138,6 +154,9 @@ impl CreateRunRequest {
             .is_some_and(|text| text.chars().count() > max_negative_chars)
         {
             return Err("Negative prompt exceeds the configured character limit".into());
+        }
+        if self.brainstorm_rounds > 5 {
+            return Err("A brainstorm has at most 5 rounds".into());
         }
         if self.skill_ids.len() > max_skills {
             return Err("Too many selected skills".into());

@@ -51,6 +51,8 @@ def create_job(
     status: str,
     assistant_index: Optional[int] = None,
     skill_ids: Optional[Sequence[str]] = None,
+    brainstorm_rounds: int = 0,
+    skip_shortlist: bool = False,
 ) -> Dict[str, Any]:
     """Create a durable consultation record."""
     validate_storage_id(conversation_id, "conversation_id")
@@ -61,6 +63,8 @@ def create_job(
         "content": content,
         "negative_prompt": negative_prompt,
         "skill_ids": list(skill_ids or []),
+        "brainstorm_rounds": brainstorm_rounds,
+        "skip_shortlist": skip_shortlist,
         "status": status,
         "assistant_index": assistant_index,
         "created_at": timestamp,

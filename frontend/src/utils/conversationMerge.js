@@ -78,15 +78,20 @@ export const mergeConversation = (current, incoming) => {
 	};
 };
 
-export const ensureLoadingState = (message) => {
-	if (!message.loading) {
-		message.loading = {
-			stage1: false,
-			negative: false,
-			stage2: false,
-			deliberation: false,
-			stage3: false,
-		};
-	}
-	return message.loading;
+const STAGES = [
+	"stage1",
+	"negative",
+	"stage2",
+	"deliberation",
+	"brainstorm",
+	"grooming",
+	"shortlist",
+	"stage3",
+];
+
+/** Mark the stage that is running now, if there is one. */
+export const setLoadingStage = (message, status) => {
+	message.loading = Object.fromEntries(
+		STAGES.map((stage) => [stage, stage === status]),
+	);
 };

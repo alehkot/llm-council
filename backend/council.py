@@ -1982,6 +1982,65 @@ async def stage3_synthesize_final(
 
     labels = labels or [f"Response {chr(65 + i)}" for i in range(len(stage1_results))]
 
+    return await run_synthesis(
+        {
+            "question": user_query,
+            "skills": skills_context,
+            "guidance": {
+                "strategy": _normalize_synthesis_mode(synthesis_mode),
+                "additional_guidance": prompt_modifier,
+                "using_deliberation_revisions": using_deliberation_revisions,
+            },
+            "evidence": {
+                "responses": stage1_results,
+                "peer_reviews": stage2_results,
+                "labels": labels,
+                "label_to_model": label_to_model,
+                "negative_evaluations": negative_context,
+                "gap_scores": aggregate_gap_scores,
+                "rankings": aggregate_rankings,
+            },
+        },
+        lambda: build_stage3_messages(
+            user_query,
+            stage1_results,
+            stage2_results,
+            label_to_model,
+            negative_context,
+            aggregate_gap_scores,
+            aggregate_rankings,
+            labels,
+            prompt_modifier,
+            synthesis_mode,
+            using_deliberation_revisions,
+            skills_context,
+        ),
+        trace,
+        progress,
+    )
+
+
+async def run_synthesis(
+    artifacts: Dict[str, Any],
+    build_messages: Callable[[], List[Dict[str, str]]],
+    trace: Optional[TraceCollector] = None,
+    progress: ProgressCallback = None,
+    timeout: float = 120.0,
+) -> Dict[str, Any]:
+    """
+    Have the configured backend write the final text.
+
+    Args:
+        artifacts: Question, skills, guidance and evidence for an agent backend
+        build_messages: Builds the chairman's messages for the OpenRouter backend
+        timeout: Seconds for the OpenRouter backend; agents have their own setting
+
+    Returns:
+        Dict with 'model' and 'response' keys
+
+    Raises:
+        RuntimeError: If the chairman model fails or returns an empty synthesis
+    """
     if SYNTHESIS_BACKEND != "openrouter":
         from .agent_synthesis import synthesize
 
@@ -1991,24 +2050,7 @@ async def stage3_synthesize_final(
         try:
             result = await synthesize(
                 SYNTHESIS_BACKEND,
-                {
-                    "question": user_query,
-                    "skills": skills_context,
-                    "guidance": {
-                        "strategy": _normalize_synthesis_mode(synthesis_mode),
-                        "additional_guidance": prompt_modifier,
-                        "using_deliberation_revisions": using_deliberation_revisions,
-                    },
-                    "evidence": {
-                        "responses": stage1_results,
-                        "peer_reviews": stage2_results,
-                        "labels": labels,
-                        "label_to_model": label_to_model,
-                        "negative_evaluations": negative_context,
-                        "gap_scores": aggregate_gap_scores,
-                        "rankings": aggregate_rankings,
-                    },
-                },
+                artifacts,
                 trace=trace,
             )
         except BaseException:
@@ -2026,20 +2068,7 @@ async def stage3_synthesize_final(
             await progress(model, "complete", None)
         return result
 
-    messages = build_stage3_messages(
-        user_query,
-        stage1_results,
-        stage2_results,
-        label_to_model,
-        negative_context,
-        aggregate_gap_scores,
-        aggregate_rankings,
-        labels,
-        prompt_modifier,
-        synthesis_mode,
-        using_deliberation_revisions,
-        skills_context,
-    )
+    messages = build_messages()
 
     # Query the chairman model
     if progress:
@@ -2048,6 +2077,7 @@ async def stage3_synthesize_final(
     response = await query_model(
         CHAIRMAN_MODEL,
         messages,
+        timeout=timeout,
         trace=trace,
         trace_stage="stage3",
         trace_context={"kind": "synthesis"},

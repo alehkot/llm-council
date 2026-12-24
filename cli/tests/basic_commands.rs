@@ -253,6 +253,33 @@ async fn real_backend_commands_complete_and_reopen_without_keychain_or_providers
     }
     let finished = skip_questions(&mut client, &origin, retry_id).await;
     assert_eq!(finished.lifecycle, RunLifecycle::Complete);
+    // A brainstorm shortlists ideas instead of ranking answers.
+    let ideas_id = uuid::Uuid::parse_str("dddddddd-dddd-4ddd-8ddd-dddddddddddd").unwrap();
+    let request = serde_json::from_value(serde_json::json!({
+        "content": "Which oven?", "brainstorm_rounds": 1,
+        "interaction_policy": "persistent", "recovery_policy": "explicit_retry"
+    }))
+    .unwrap();
+    store.prepare(ideas_id, &origin, &request).unwrap();
+    let id = ideas_id.to_string();
+    let resume = Cli::try_parse_from(["council", "--non-interactive", "resume", &id]).unwrap();
+    assert_eq!(
+        commands::execute(&resume, &origin, &mut client)
+            .await
+            .unwrap(),
+        3
+    );
+    let state = skip_questions(&mut client, &origin, ideas_id).await;
+    assert_eq!(state.lifecycle, RunLifecycle::Complete, "{state:?}");
+    let shown = commands::stage_text(&state, Stage::All);
+    assert!(!shown.contains("did not run"), "{shown}");
+    for expected in [
+        "# Ideas by member\n\n## test/a\n\n1. Share an oven",
+        "# Shortlist\n\n1. Sell dough (idea 2)",
+        "# Final answer\n\nFinal answer",
+    ] {
+        assert!(shown.contains(expected), "{expected:?} is not in:\n{shown}");
+    }
     // Unknown here and on the backend: explained, and nothing is submitted.
     let unknown =
         Cli::try_parse_from(["council", "resume", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"]).unwrap();

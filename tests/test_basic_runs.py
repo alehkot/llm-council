@@ -201,6 +201,15 @@ class FakeCouncil(unittest.IsolatedAsyncioTestCase):
             )
         if stage == "stage2":
             return "Reasons\nFINAL RANKING:\n1. Response A\n2. Response B"
+        if stage == "brainstorm":
+            return "1. Share an oven" if model == "test/a" else "1. Sell dough"
+        if stage == "grooming":
+            return (
+                "### 1. Share an oven\nRent idle hours.\nFrom: Response A\n\n"
+                "### 2. Sell dough\nCustomers bake it.\nFrom: Response A, Response B"
+            )
+        if stage == "shortlist":
+            return "Dough needs no oven.\n\nSHORTLIST:\n1. Idea 2\n2. Idea 1"
         return f"{stage} by {model}"
 
     async def settle(self) -> None:
@@ -248,6 +257,7 @@ class BasicRunsTests(FakeCouncil):
         self.assertEqual(state.lifecycle.value, "complete", state)
         self.assertEqual(state.stages["stage3"]["current"]["response"], "Final answer")
         self.assertEqual(len(self.calls), 5)
+        self.assertNotIn("brainstorm", json.dumps(self.requests).lower())
         self.assertIn("Final answer", basic_runs.export(self.run))
         basic_runs.create(self.run, self.request)
         basic_runs.schedule(self.run)

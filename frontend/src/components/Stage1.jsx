@@ -6,7 +6,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Badge } from "./ui/badge";
 import { cn, formatModelName } from "../lib/utils";
 
-export default function Stage1({ responses, onStartSideChat }) {
+export default function Stage1({
+	responses,
+	onStartSideChat,
+	title = "Stage 1: Individual Responses",
+}) {
 	const [activeTab, setActiveTab] = useState("0");
 
 	if (!responses || responses.length === 0) {
@@ -24,9 +28,7 @@ export default function Stage1({ responses, onStartSideChat }) {
 	return (
 		<Card className="my-6 border-border/60 bg-background/70">
 			<CardHeader className="pb-3">
-				<CardTitle className="text-base">
-					Stage 1: Individual Responses
-				</CardTitle>
+				<CardTitle className="text-base">{title}</CardTitle>
 			</CardHeader>
 			<CardContent className="space-y-4">
 				<Tabs value={activeTab} onValueChange={setActiveTab}>

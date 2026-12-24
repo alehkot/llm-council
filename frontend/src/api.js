@@ -462,8 +462,17 @@ export const api = {
 	 * @param {string} content - The message text
 	 * @param {string} [negativePrompt] - Optional negative-mode prompt
 	 * @param {string[]} [skillIds] - Optional agent skill ids to apply
+	 * @param {number} [brainstormRounds] - Rounds of a brainstorm; 0 is the usual council
+	 * @param {boolean} [skipShortlist] - Return every idea of a brainstorm
 	 */
-	async sendMessage(conversationId, content, negativePrompt, skillIds) {
+	async sendMessage(
+		conversationId,
+		content,
+		negativePrompt,
+		skillIds,
+		brainstormRounds,
+		skipShortlist,
+	) {
 		const response = await apiFetch(
 			`${conversationPath(conversationId)}/message`,
 			{
@@ -476,6 +485,8 @@ export const api = {
 					negative_prompt: negativePrompt || undefined,
 					skill_ids:
 						Array.isArray(skillIds) && skillIds.length ? skillIds : undefined,
+					brainstorm_rounds: brainstormRounds || undefined,
+					skip_shortlist: skipShortlist || undefined,
 				}),
 			},
 		);

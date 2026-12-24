@@ -111,6 +111,10 @@ def resolve_side_chat_source(
         resolved_model = str(match.get("model") or "").strip()
         label = f"Stage 1 response from {format_model_name(resolved_model)}"
         note = "This is the original individual answer produced before peer review or synthesis."
+        if metadata.get("brainstorm"):
+            note = (
+                "These are this model's own ideas from a brainstorm, before grooming."
+            )
         content = str(match.get("response") or "").strip()
         source_key = f"stage1::{resolved_model}"
 

@@ -13,7 +13,7 @@ from typing import Any, Deque, Dict, List, Optional, Set
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import basic_runs, skill_sources, skills, storage
 from .acp_client import AgentError
@@ -319,6 +319,10 @@ class SendMessageRequest(BaseModel):
     content: str
     negative_prompt: Optional[str] = None
     skill_ids: Optional[List[str]] = None
+    # 0 is the usual council; otherwise the number of brainstorm rounds.
+    brainstorm_rounds: int = Field(0, ge=0, le=5)
+    # A brainstorm then returns every idea instead of the chairman's best five.
+    skip_shortlist: bool = False
 
 
 class OpenSideChatRequest(BaseModel):
@@ -745,6 +749,11 @@ def _get_assistant_message_context(conversation_id: str, message_index: int):
     if not user_query:
         raise HTTPException(
             status_code=400, detail="Could not find user query for this message"
+        )
+
+    if (target_msg.get("metadata") or {}).get("brainstorm"):
+        raise HTTPException(
+            status_code=400, detail="A brainstorm cannot be synthesized again"
         )
 
     stage1 = target_msg.get("stage1", [])
@@ -1251,6 +1260,10 @@ async def send_message(conversation_id: str, request: SendMessageRequest):
 
     _validate_message_lengths(request.content, request.negative_prompt)
     skill_ids = _validate_skill_ids(request.skill_ids)
+    if request.brainstorm_rounds and request.negative_prompt:
+        raise HTTPException(
+            status_code=400, detail="A brainstorm does not use negative mode."
+        )
 
     # Submit to consultation manager
     result = consultation_manager.submit(
@@ -1258,6 +1271,8 @@ async def send_message(conversation_id: str, request: SendMessageRequest):
         request.content,
         request.negative_prompt,
         skill_ids=skill_ids,
+        brainstorm_rounds=request.brainstorm_rounds,
+        skip_shortlist=request.skip_shortlist,
     )
 
     return result

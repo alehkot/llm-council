@@ -645,6 +645,9 @@ def list_incomplete_assistant_messages() -> List[Dict[str, Any]]:
             "negative",
             "stage2",
             "deliberation",
+            "brainstorm",
+            "grooming",
+            "shortlist",
             "stage3",
         }
         candidates: List[Dict[str, Any]] = []

@@ -198,18 +198,27 @@ fn progress(state: &RunSnapshot) -> String {
         return "Queued".to_owned();
     }
     let stage = state.stage.as_deref().unwrap_or_default();
+    let members = state.provenance.get("progress").map(|all| &all[stage]);
+    let count = |key: &str| members.and_then(|counts| counts[key].as_u64());
     let mut line = match stage {
         "stage1" => "Answers",
         "negative" => "Critiques",
         "stage2" => "Peer reviews",
         "deliberation" => "Revisions",
+        "brainstorm" => "Ideas",
+        "grooming" => "Grooming",
+        "shortlist" => "Shortlist",
         "stage3" => "Final answer",
         "complete" => "Complete",
         _ => "Preparing",
     }
     .to_owned();
-    let members = state.provenance.get("progress").map(|all| &all[stage]);
-    let count = |key: &str| members.and_then(|counts| counts[key].as_u64());
+    // A round is saved as done just after its last count, so only an open one is named.
+    if stage == "brainstorm" && count("completed") != count("total") {
+        let board = state.stages.get("brainstorm");
+        let done = board.and_then(|board| board["rounds_done"].as_u64());
+        line += &format!(", round {}", done.unwrap_or(0) + 1);
+    }
     if let (Some(completed), Some(total)) = (count("completed"), count("total")) {
         line += &format!(": {completed} of {total}");
         if let Some(failed) = count("failed").filter(|failed| *failed > 0) {
@@ -221,7 +230,9 @@ fn progress(state: &RunSnapshot) -> String {
 /// Saved stage results as Markdown. Stages that did not run are named as such.
 pub fn stage_text(state: &RunSnapshot, stage: Stage) -> String {
     let stages = json!(state.stages);
+    let board = &stages["brainstorm"];
     let (title, entries, key) = match stage {
+        Stage::Answers if board.is_object() => ("Ideas by member", &stages["stage1"], "response"),
         Stage::Answers => ("Answers", &stages["stage1"], "response"),
         Stage::Negative => (
             "Critiques",
@@ -230,35 +241,44 @@ pub fn stage_text(state: &RunSnapshot, stage: Stage) -> String {
         ),
         Stage::Reviews => ("Peer reviews", &stages["stage2"], "ranking"),
         Stage::Deliberation => ("Revisions", &stages["deliberation"]["results"], "revised"),
+        Stage::Ideas => ("Ideas", &board["ideas"], "details"),
         Stage::All => {
-            return [
-                Stage::Answers,
-                Stage::Negative,
-                Stage::Reviews,
-                Stage::Deliberation,
-            ]
-            .map(|stage| stage_text(state, stage))
-            .into_iter()
-            .chain([format!(
-                "# Final answer\n\n{}",
-                final_answer(state).unwrap_or("Not written yet.")
-            )])
-            .collect::<Vec<_>>()
-            .join("\n\n");
+            let planned = if board.is_object() {
+                vec![Stage::Answers, Stage::Ideas]
+            } else {
+                vec![
+                    Stage::Answers,
+                    Stage::Negative,
+                    Stage::Reviews,
+                    Stage::Deliberation,
+                ]
+            };
+            return planned
+                .into_iter()
+                .map(|stage| stage_text(state, stage))
+                .chain([format!(
+                    "# Final answer\n\n{}",
+                    final_answer(state).unwrap_or("Not written yet.")
+                )])
+                .collect::<Vec<_>>()
+                .join("\n\n");
         }
     };
+    let ended = matches!(
+        state.lifecycle,
+        RunLifecycle::Complete | RunLifecycle::Failed | RunLifecycle::Cancelled
+    );
+    let missing = if ended {
+        "This stage did not run."
+    } else {
+        "This stage has not run yet."
+    };
     let Some(entries) = entries.as_array() else {
-        let ended = matches!(
-            state.lifecycle,
-            RunLifecycle::Complete | RunLifecycle::Failed | RunLifecycle::Cancelled
-        );
-        let missing = if ended {
-            "This stage did not run."
-        } else {
-            "This stage has not run yet."
-        };
         return format!("# {title}\n\n{missing}");
     };
+    if matches!(stage, Stage::Ideas) {
+        return ideas_text(entries, board, missing);
+    }
     // Members see each other only as "Response A"; name the model behind each label.
     let labels = state.provenance.get("labels").and_then(Value::as_object);
     let name = |model: &Value| {
@@ -279,6 +299,36 @@ pub fn stage_text(state: &RunSnapshot, stage: Stage) -> String {
         parts.push(format!("## {}", name(&entry["model"])));
         parts.push(entry[key].as_str().unwrap_or("No answer.").to_owned());
     }
+    parts.join("\n\n")
+}
+/// A brainstorm's groomed ideas, then the chairman's shortlist and reasons.
+fn ideas_text(ideas: &[Value], board: &Value, missing: &str) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let list = |key: &str| board[key].as_array().cloned().unwrap_or_default();
+    let mut parts = vec!["# Ideas".to_owned()];
+    for idea in ideas {
+        parts.push(format!("## {}. {}", idea["id"], text(&idea["title"])));
+        parts.push(text(&idea["details"]));
+    }
+    parts.push("# Shortlist".to_owned());
+    let places: Vec<_> = (list("shortlist").iter().zip(1..))
+        .map(|(id, place)| {
+            let idea = ideas.iter().find(|idea| idea["id"] == *id);
+            let title = idea.map(|idea| text(&idea["title"])).unwrap_or_default();
+            format!("{place}. {title} (idea {id})")
+        })
+        .collect();
+    parts.push(if board["skip_shortlist"] == true {
+        "Skipped, so every idea is an option.".to_owned()
+    } else if board["shortlist"].is_null() {
+        missing.to_owned()
+    } else if places.is_empty() {
+        "There is no shortlist.".to_owned()
+    } else {
+        places.join("\n")
+    });
+    parts.push(text(&board["reasons"]));
+    parts.retain(|part| !part.is_empty());
     parts.join("\n\n")
 }
 fn final_answer(state: &RunSnapshot) -> Option<&str> {
@@ -602,6 +652,18 @@ mod tests {
         assert_eq!(progress(&run), "Peer reviews: 2 of 3 (1 failed)");
         run.stage = Some("stage3".into());
         assert_eq!(progress(&run), "Final answer");
+        run.stage = Some("brainstorm".into());
+        let mut counts = |completed: u8| {
+            run.provenance.get_mut("progress").unwrap()["brainstorm"] =
+                json!({"total": 2, "completed": completed, "failed": 0});
+            progress(&run)
+        };
+        assert_eq!(counts(1), "Ideas, round 1: 1 of 2");
+        assert_eq!(counts(2), "Ideas: 2 of 2");
+        run.stages
+            .insert("brainstorm".into(), json!({"rounds_done": 1}));
+        run.provenance.get_mut("progress").unwrap()["brainstorm"]["completed"] = json!(0);
+        assert_eq!(progress(&run), "Ideas, round 2: 0 of 2");
         run.lifecycle = RunLifecycle::Queued;
         assert_eq!(progress(&run), "Queued");
     }
@@ -635,6 +697,42 @@ mod tests {
         let all = stage_text(&run, Stage::All);
         assert_eq!(all.matches("This stage did not run.").count(), 2);
         assert!(all.ends_with("# Final answer\n\nNot written yet."));
+        assert!(stage_text(&run, Stage::Ideas).ends_with("This stage did not run."));
+    }
+
+    #[test]
+    fn a_brainstorm_shows_its_ideas_and_shortlist() {
+        let mut run = state(json!({
+            "stages": {
+                "stage1": [{"model": "test/a", "response": "1. Share"}],
+                "brainstorm": {
+                    "ideas": [
+                        {"id": 1, "title": "Share", "details": "Rent it.", "models": []},
+                        {"id": 2, "title": "Sell", "details": "", "models": []}
+                    ],
+                    "shortlist": [2],
+                    "reasons": "Sell pays."
+                },
+                "stage3": {"response": "Options"}
+            }
+        }));
+        assert_eq!(
+            stage_text(&run, Stage::All),
+            "# Ideas by member\n\n## test/a\n\n1. Share\n\n\
+             # Ideas\n\n## 1. Share\n\nRent it.\n\n## 2. Sell\n\n\
+             # Shortlist\n\n1. Sell (idea 2)\n\nSell pays.\n\n\
+             # Final answer\n\nOptions"
+        );
+        let skipped = json!({"ideas": [], "skip_shortlist": true});
+        run.stages.insert("brainstorm".into(), skipped);
+        assert_eq!(
+            stage_text(&run, Stage::Ideas),
+            "# Ideas\n\n# Shortlist\n\nSkipped, so every idea is an option."
+        );
+        run.stages.insert("brainstorm".into(), json!({"ideas": []}));
+        assert!(stage_text(&run, Stage::Ideas).ends_with("This stage has not run yet."));
+        run.lifecycle = RunLifecycle::Failed;
+        assert!(stage_text(&run, Stage::Ideas).ends_with("This stage did not run."));
     }
 
     /// Answer one request with a status and body, or hang up without a reply.

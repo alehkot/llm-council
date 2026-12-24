@@ -165,6 +165,7 @@ def snapshot(run: str, *, include_stages: bool = True) -> RunSnapshot:
                 "negative": negative if negative.get("enabled") else None,
                 "stage2": message.get("stage2"),
                 "deliberation": deliberation if deliberation.get("enabled") else None,
+                "brainstorm": metadata.get("brainstorm"),
                 "stage3": message.get("stage3"),
             }
         result = RunSnapshot(
@@ -195,6 +196,10 @@ def _reject_unsupported(request: CreateRunRequest) -> None:
     """Refuse what the workflow would otherwise silently ignore."""
     if request.negative_prompt is not None and not config.NEGATIVE_MODE_ENABLED:
         raise ValueError("Negative mode is disabled in the backend settings")
+    if request.negative_prompt is not None and request.brainstorm_rounds:
+        raise ValueError("A brainstorm does not use negative mode")
+    if request.skip_shortlist and not request.brainstorm_rounds:
+        raise ValueError("Only a brainstorm has a shortlist to skip")
     if not request.skill_ids:
         return
     if not config.SKILLS_ENABLED:
@@ -475,6 +480,8 @@ async def _consult(run: str) -> None:
         interactive_queue=answers,
         session_id=run,
         skill_ids=request["skill_ids"],
+        brainstorm_rounds=request.get("brainstorm_rounds", 0),
+        skip_shortlist=request.get("skip_shortlist", False),
         skills_runtime=SkillsRuntime(**state["skills"]) if state["skills"] else None,
     )
     run_ledger.active.set(ledger)  # Visible only to this task and those it starts.
@@ -489,7 +496,7 @@ async def _consult(run: str) -> None:
         # The chairman replied, but the workflow could not use the reply.
         raise run_ledger.RunStopped(
             "Synthesis did not fit the chairman model's context or output limit. "
-            "Saved answers and reviews are available."
+            "The saved stages are available."
         ) from None
     if result.get("error"):
         raise run_ledger.RunStopped(result["error"])

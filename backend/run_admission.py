@@ -86,7 +86,10 @@ def _read(run_id: str) -> dict[str, Any] | None:
             # Validate the saved schema, not today's configurable admission
             # limits: lowering a prompt/skill limit must not hide older receipts.
             payload = record["request"]
-            if not isinstance(payload, dict) or set(payload) != {
+            if not isinstance(payload, dict) or set(payload) - {
+                "brainstorm_rounds",
+                "skip_shortlist",
+            } != {
                 "content",
                 "negative_prompt",
                 "skill_ids",
@@ -103,6 +106,8 @@ def _read(run_id: str) -> dict[str, Any] | None:
                     and not isinstance(payload["negative_prompt"], str)
                 )
                 or type(payload["refine"]) is not bool
+                or type(payload.get("brainstorm_rounds", 0)) is not int
+                or type(payload.get("skip_shortlist", False)) is not bool
                 or payload["interaction_policy"] != "persistent"
                 or payload["recovery_policy"] != "explicit_retry"
                 or not isinstance(payload["skill_ids"], list)

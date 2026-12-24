@@ -55,6 +55,12 @@ class CreateRunRequest(WireModel):
         Field(default_factory=list)
     )
     refine: StrictBool = False
+    # 0 is the usual council. Left out then, so earlier saved requests still match.
+    brainstorm_rounds: Annotated[int, Field(strict=True, ge=0, le=5)] = Field(
+        default=0, exclude_if=lambda rounds: rounds == 0
+    )
+    # A brainstorm then returns every idea. Left out when false, for the same reason.
+    skip_shortlist: StrictBool = Field(default=False, exclude_if=lambda skip: not skip)
     # Required opt-in; never silently degrade to timeout/automatic retry behavior.
     interaction_policy: Literal["persistent"]
     recovery_policy: Literal["explicit_retry"]

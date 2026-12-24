@@ -46,8 +46,15 @@ establish a durable `waiting_input` checkpoint.
   `explicit_retry` policies. Character limits use Python Unicode code points.
   Omitted options are materialized by `model_dump(mode="json")`; future
   idempotency storage must compare this accepted representation. Skill existence,
-  enabled state and case normalization remain integration concerns: no endpoint
-  currently accepts this draft request.
+  enabled state and case normalization remain integration concerns. The
+  `/api/basic-runs` routes accept this request.
+- `brainstorm_rounds` (2026-12-24) is an integer from 0 to 5. The default 0 is the usual
+  council and is left out of the materialized request, so requests saved before this field
+  existed still compare equal. `/api/basic-runs` accepts it, returns the ideas and the
+  chairman's shortlist as `stages.brainstorm`, and refuses it together with a negative
+  prompt.
+- `skip_shortlist` (2026-12-24) makes a brainstorm return every idea. It is also left out
+  when false, and `/api/basic-runs` refuses it without a brainstorm.
 - `RunReceipt` identifies the UUID run separately from its conversation. A queued
   run may have no assistant index yet. `RunSnapshot` separates lifecycle from
   stage, validates prompt/result ownership, and requires the exact pending prompt

@@ -13,9 +13,9 @@ Runs `council` on a real controlling terminal with the login Keychain, against a
 disposable backend with fake models and every optional stage on. It covers `setup`, the
 editor, refinement, every kind of field, a refused answer, consent to repeat a lost
 call, leaving and returning, Ctrl-C, cancel, history, export, a backend killed during
-model work and during a question, no terminal, and a stopped backend. It adds one
-Keychain entry, for the disposable backend's own address, and
-removes it with its other files. The binary must be newer than its sources.
+model work and during a question, no terminal, a stopped backend, and a brainstorm with
+and without its shortlist. It adds one Keychain entry, for the disposable backend's own
+address, and removes it with its other files. The binary must be newer than its sources.
 
 ## Hidden key entry
 

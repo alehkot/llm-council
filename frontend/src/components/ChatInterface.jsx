@@ -2,6 +2,7 @@ import { useCallback, useState, useEffect, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import Markdown from "./Markdown";
 import Stage1 from "./Stage1";
+import BrainstormStage from "./BrainstormStage";
 import NegativeStage from "./NegativeStage";
 import Stage2 from "./Stage2";
 import DeliberationStage from "./DeliberationStage";
@@ -24,10 +25,18 @@ import {
 	CardHeader,
 	CardTitle,
 } from "./ui/card";
+import { Checkbox } from "./ui/checkbox";
 import { Textarea } from "./ui/textarea";
 import { Label } from "./ui/label";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 import { ScrollArea } from "./ui/scroll-area";
+import {
+	Select,
+	SelectContent,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "./ui/select";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -44,7 +53,13 @@ import { useAppStore } from "../store/useAppStore";
 const DEFAULT_PROMPT_MAX_CHARS = 15000;
 const DEFAULT_NEGATIVE_PROMPT_MAX_CHARS = 15000;
 const DEFAULT_VISIBLE_MESSAGES = 50;
-const EMPTY_DRAFT = { input: "", negativePrompt: "" };
+const EMPTY_DRAFT = {
+	input: "",
+	negativePrompt: "",
+	brainstormRounds: 0,
+	skipShortlist: false,
+};
+const BRAINSTORM_STAGES = ["brainstorm", "grooming", "shortlist"];
 const NEGATIVE_PROMPT_EXAMPLES = [
 	{
 		label: "Risk review",
@@ -125,7 +140,7 @@ export default function ChatInterface({
 	// Keeping the submitted object lets late success preserve any newer edits.
 	const [drafts, setDrafts] = useState({});
 	const draft = drafts[currentConversationId] || EMPTY_DRAFT;
-	const { input, negativePrompt } = draft;
+	const { input, negativePrompt, brainstormRounds, skipShortlist } = draft;
 	const updateDraft = (field, value) => {
 		setDrafts((previous) => ({
 			...previous,
@@ -160,6 +175,7 @@ export default function ChatInterface({
 			? config.negative_prompt_max_chars
 			: DEFAULT_NEGATIVE_PROMPT_MAX_CHARS;
 	const isNegativeModeDisabled = config?.negative_mode_enabled === false;
+	const councilSize = config?.council_models?.length ?? 0;
 	const isSkillsEnabled = Boolean(config?.skills_enabled);
 	const skillDraftIds = Array.isArray(selectedSkillIds) ? selectedSkillIds : [];
 	const interactivePromptKey = currentInteractivePrompt
@@ -181,6 +197,9 @@ export default function ChatInterface({
 		lastMessage?.role === "assistant" && lastMessage?.loading
 			? Object.entries(lastMessage.loading).find(([, v]) => v)?.[0]
 			: null;
+	const lastBoard = lastMessage?.metadata?.brainstorm;
+	const brainstormRound =
+		lastBoard && Math.min(lastBoard.rounds_done + 1, lastBoard.rounds);
 
 	// Announce loading state changes to screen readers
 	useEffect(() => {
@@ -189,7 +208,12 @@ export default function ChatInterface({
 			negative: "Negative Mode: Scoring gaps and risks",
 			stage2: "Stage 2: Peer rankings in progress",
 			deliberation: "Deliberation: Models revising based on feedback",
-			stage3: "Stage 3: Final synthesis in progress",
+			brainstorm: `Brainstorm: Collecting ideas, round ${brainstormRound}`,
+			grooming: "Grooming: Merging duplicate ideas",
+			shortlist: "Shortlist: The chairman is choosing",
+			stage3: brainstormRound
+				? "Writing up the ideas"
+				: "Stage 3: Final synthesis in progress",
 		};
 
 		if (currentLoadingStage && announcements[currentLoadingStage]) {
@@ -200,7 +224,7 @@ export default function ChatInterface({
 			const timer = setTimeout(() => setStatusAnnouncement(""), 1000);
 			return () => clearTimeout(timer);
 		}
-	}, [currentLoadingStage, isLoading, statusAnnouncement]);
+	}, [currentLoadingStage, brainstormRound, isLoading, statusAnnouncement]);
 
 	useEffect(() => {
 		if (typeof window === "undefined" || !window.matchMedia) return undefined;
@@ -279,8 +303,10 @@ export default function ChatInterface({
 		try {
 			const accepted = await onSendMessage(
 				input,
-				negativePrompt,
+				brainstormRounds ? "" : negativePrompt,
 				skillDraftIds,
+				brainstormRounds,
+				brainstormRounds > 0 && skipShortlist,
 			);
 			if (accepted === true) {
 				setDrafts((previous) => {
@@ -620,6 +646,11 @@ export default function ChatInterface({
 										const absoluteIndex = index + startIndex;
 										const hasDeliberationResults =
 											msg.metadata?.deliberation?.results != null;
+										const board = msg.metadata?.brainstorm;
+										const outputKind = board ? "Brainstorm" : "Synthesis";
+										const runningBrainstormStage = BRAINSTORM_STAGES.find(
+											(stage) => msg.loading?.[stage],
+										);
 										const assistantMessageIndex =
 											assistantIndices.get(absoluteIndex);
 										const previousUserMessage =
@@ -638,8 +669,8 @@ export default function ChatInterface({
 											? `Request ${requestNumber}`
 											: "Request";
 										const responseLabel = requestNumber
-											? `Synthesis for Request ${requestNumber}`
-											: "Synthesis";
+											? `${outputKind} for Request ${requestNumber}`
+											: outputKind;
 										return (
 											<div
 												key={absoluteIndex}
@@ -718,6 +749,9 @@ export default function ChatInterface({
 																	)}
 																	{msg.stage1 && (
 																		<Stage1
+																			title={
+																				board ? "Ideas by Model" : undefined
+																			}
 																			responses={msg.stage1}
 																			onStartSideChat={(payload) =>
 																				setSideChatSource({
@@ -729,6 +763,20 @@ export default function ChatInterface({
 																			}
 																		/>
 																	)}
+																</div>
+															)}
+
+															{board && (
+																<div className="stage-block">
+																	<BrainstormStage
+																		board={board}
+																		runningStage={runningBrainstormStage}
+																		progress={
+																			msg.metadata.stage_progress?.[
+																				runningBrainstormStage
+																			]
+																		}
+																	/>
 																</div>
 															)}
 
@@ -770,43 +818,45 @@ export default function ChatInterface({
 																</div>
 															)}
 
-															{(msg.loading?.stage2 || msg.stage2) && (
-																<div className="stage-block stage-block-stage2">
-																	{msg.loading?.stage2 && (
-																		<Card className="stage-loading stage-loading-stage2 border-dashed bg-muted/50">
-																			<CardContent className="stage-loading-content flex flex-col gap-2 p-4 text-sm text-muted-foreground">
-																				<div className="flex items-center gap-3">
-																					<span
-																						className="spinner"
-																						aria-hidden="true"
+															{!board &&
+																(msg.loading?.stage2 || msg.stage2) && (
+																	<div className="stage-block stage-block-stage2">
+																		{msg.loading?.stage2 && (
+																			<Card className="stage-loading stage-loading-stage2 border-dashed bg-muted/50">
+																				<CardContent className="stage-loading-content flex flex-col gap-2 p-4 text-sm text-muted-foreground">
+																					<div className="flex items-center gap-3">
+																						<span
+																							className="spinner"
+																							aria-hidden="true"
+																						/>
+																						<span className="stage-loading-text">
+																							Running Stage 2: Peer rankings…
+																						</span>
+																					</div>
+																					<StageProgress
+																						progress={
+																							msg.metadata?.stage_progress
+																								?.stage2
+																						}
 																					/>
-																					<span className="stage-loading-text">
-																						Running Stage 2: Peer rankings…
-																					</span>
-																				</div>
-																				<StageProgress
-																					progress={
-																						msg.metadata?.stage_progress?.stage2
-																					}
-																				/>
-																			</CardContent>
-																		</Card>
-																	)}
-																	{msg.stage2 && (
-																		<Stage2
-																			rankings={msg.stage2}
-																			labelToModel={
-																				msg.metadata?.label_to_model
-																			}
-																			aggregateRankings={
-																				msg.metadata?.aggregate_rankings
-																			}
-																			conversationId={conversation.id}
-																			messageIndex={assistantMessageIndex}
-																		/>
-																	)}
-																</div>
-															)}
+																				</CardContent>
+																			</Card>
+																		)}
+																		{msg.stage2 && (
+																			<Stage2
+																				rankings={msg.stage2}
+																				labelToModel={
+																					msg.metadata?.label_to_model
+																				}
+																				aggregateRankings={
+																					msg.metadata?.aggregate_rankings
+																				}
+																				conversationId={conversation.id}
+																				messageIndex={assistantMessageIndex}
+																			/>
+																		)}
+																	</div>
+																)}
 
 															{((msg.loading?.deliberation &&
 																!hasDeliberationResults) ||
@@ -864,7 +914,9 @@ export default function ChatInterface({
 																						aria-hidden="true"
 																					/>
 																					<span className="stage-loading-text">
-																						Running Stage 3: Final synthesis…
+																						{board
+																							? "Writing up the ideas…"
+																							: "Running Stage 3: Final synthesis…"}
 																					</span>
 																				</div>
 																				<StageProgress
@@ -1020,7 +1072,47 @@ export default function ChatInterface({
 							{inputError || "\u00A0"}
 						</p>
 					</div>
-					<div className="negative-prompt-input-group space-y-2">
+					{brainstormRounds > 0 && (
+						<div
+							id="brainstorm-help"
+							className="self-start rounded-md border border-border/70 bg-muted/30 p-4 text-sm text-muted-foreground"
+						>
+							<p className="font-medium text-foreground">
+								How a brainstorm works
+							</p>
+							<ol className="mt-2 list-decimal space-y-1 pl-5">
+								<li>
+									Every model lists ideas
+									{brainstormRounds > 1 &&
+										", then adds new ones after seeing everyone’s"}
+									.
+								</li>
+								<li>
+									The chairman grooms the list: it merges duplicates and keeps
+									every distinct idea.
+								</li>
+								{!skipShortlist && (
+									<li>The chairman shortlists the best five.</li>
+								)}
+								<li>
+									{skipShortlist
+										? "The chairman writes up every idea as a separate option."
+										: "The chairman writes up the shortlist as separate options instead of one answer."}
+								</li>
+							</ol>
+							{councilSize > 0 && (
+								<p className="mt-2">
+									About{" "}
+									{councilSize * brainstormRounds + (skipShortlist ? 2 : 3)}{" "}
+									model calls. Negative Mode is not used.
+								</p>
+							)}
+						</div>
+					)}
+					<div
+						hidden={brainstormRounds > 0}
+						className="negative-prompt-input-group space-y-2"
+					>
 						<div className="negative-prompt-input-header flex items-center justify-between">
 							<Label
 								htmlFor="negative-prompt-input"
@@ -1083,6 +1175,49 @@ export default function ChatInterface({
 				</div>
 				<div className="chat-input-footer mt-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 					<div className="chat-input-footer-meta flex min-w-0 flex-col gap-2">
+						<div className="flex items-center gap-2">
+							<Label htmlFor="council-mode">Mode</Label>
+							<Select
+								value={String(brainstormRounds)}
+								onValueChange={(value) =>
+									updateDraft("brainstormRounds", Number(value))
+								}
+								disabled={isCancelling}
+							>
+								<SelectTrigger
+									id="council-mode"
+									aria-describedby={
+										brainstormRounds > 0 ? "brainstorm-help" : undefined
+									}
+									className="w-[220px]"
+								>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="0">One council answer</SelectItem>
+									{[1, 2, 3, 4, 5].map((rounds) => (
+										<SelectItem key={rounds} value={String(rounds)}>
+											Brainstorm, {rounds} round{rounds > 1 && "s"}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
+						{brainstormRounds > 0 && (
+							<div className="flex items-center gap-2">
+								<Checkbox
+									id="brainstorm-shortlist"
+									checked={!skipShortlist}
+									onCheckedChange={(checked) =>
+										updateDraft("skipShortlist", !checked)
+									}
+									disabled={isCancelling}
+								/>
+								<Label htmlFor="brainstorm-shortlist">
+									Shortlist the best five ideas
+								</Label>
+							</div>
+						)}
 						{isSkillsEnabled && (
 							<SkillPicker
 								skills={skills}

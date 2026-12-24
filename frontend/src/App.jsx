@@ -19,10 +19,7 @@ import { api, API_AUTH_ERROR_EVENT } from "./api";
 import { apiKeyStorage } from "./utils/apiKeyStorage";
 import { skillSelectionStorage } from "./utils/skillSelectionStorage";
 import { useNotifications } from "./hooks/useNotifications";
-import {
-	mergeConversation,
-	ensureLoadingState,
-} from "./utils/conversationMerge";
+import { mergeConversation, setLoadingStage } from "./utils/conversationMerge";
 import { useAppStore } from "./store/useAppStore";
 
 function findAssistantMessageIndexForStatus(messages, status) {
@@ -373,12 +370,7 @@ function App() {
 					lastMsg.metadata.status = status.status;
 				}
 
-				const loading = ensureLoadingState(lastMsg);
-				loading.stage1 = status.status === "stage1";
-				loading.negative = status.status === "negative";
-				loading.stage2 = status.status === "stage2";
-				loading.deliberation = status.status === "deliberation";
-				loading.stage3 = status.status === "stage3";
+				setLoadingStage(lastMsg, status.status);
 			});
 		},
 		[updateConversationById],
@@ -410,12 +402,7 @@ function App() {
 					const targetMsg =
 						statusIndex >= 0 ? draft?.messages?.[statusIndex] : null;
 					if (!targetMsg || targetMsg.role !== "assistant" || !status) return;
-					const loading = ensureLoadingState(targetMsg);
-					loading.stage1 = status === "stage1";
-					loading.negative = status === "negative";
-					loading.stage2 = status === "stage2";
-					loading.deliberation = status === "deliberation";
-					loading.stage3 = status === "stage3";
+					setLoadingStage(targetMsg, status);
 				});
 
 				const interactivePrompt =
@@ -891,12 +878,7 @@ function App() {
 						}
 					}
 
-					const loading = ensureLoadingState(lastMsg);
-					loading.stage1 = status.status === "stage1";
-					loading.negative = status.status === "negative";
-					loading.stage2 = status.status === "stage2";
-					loading.deliberation = status.status === "deliberation";
-					loading.stage3 = status.status === "stage3";
+					setLoadingStage(lastMsg, status.status);
 				});
 
 				// Handle completion
@@ -1480,7 +1462,13 @@ function App() {
 		selectConversation(id);
 	};
 
-	const handleSendMessage = async (content, negativePrompt, skillIds) => {
+	const handleSendMessage = async (
+		content,
+		negativePrompt,
+		skillIds,
+		brainstormRounds,
+		skipShortlist,
+	) => {
 		if (!currentConversationId) return false;
 
 		const { config, skillsLoaded } = useAppStore.getState();
@@ -1587,6 +1575,8 @@ function App() {
 					content,
 					negativePrompt,
 					requestedSkillIds,
+					brainstormRounds,
+					skipShortlist,
 				);
 
 				if (result.status === "queued") {

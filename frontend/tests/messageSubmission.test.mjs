@@ -87,8 +87,7 @@ function harness(active = false) {
 		},
 		console: { error: () => {} },
 	};
-	const start =
-		"\tconst handleSendMessage = async (content, negativePrompt, skillIds) => {";
+	const start = "\tconst handleSendMessage = async (";
 	const end = "\n\treturn (\n\t\t<>";
 	assert.equal(
 		source.split(start).length,
@@ -128,7 +127,7 @@ for (const loading of [false, true]) {
 	for (const outcome of ["started", "queued", "failed"]) {
 		test(`late ${outcome} A result preserves ${loading ? "active" : "idle"} B controls`, async () => {
 			const h = harness(outcome === "queued");
-			const running = h.callback("A question", "A review");
+			const running = h.callback("A question", "A review", undefined, 2, true);
 			h.selectB(loading);
 			const expected = h.controls();
 			if (outcome === "failed") h.pending.reject(new Error("A network error"));
@@ -140,7 +139,7 @@ for (const loading of [false, true]) {
 			);
 			assert.deepEqual(h.controls(), expected);
 			assert.deepEqual(clone(h.calls.requests), [
-				["A", "A question", "A review", []],
+				["A", "A question", "A review", [], 2, true],
 			]);
 			assert.deepEqual(h.calls.errors, []);
 			assert.deepEqual(h.state.conversationsById.B.messages, []);
@@ -177,13 +176,13 @@ test("current accepted submission still starts polling and retains its optimisti
 
 test("submission retains explicit skills while navigating to another conversation", async () => {
 	const h = harness();
-	const running = h.callback("A question", "A review", ["review"]);
+	const running = h.callback("A question", "A review", ["review"], 0, false);
 	h.selectB(false);
 	const expected = h.controls();
 	h.pending.resolve({ status: "started", consultation_id: "A-new" });
 	assert.equal(await running, true);
 	assert.deepEqual(clone(h.calls.requests), [
-		["A", "A question", "A review", ["review"]],
+		["A", "A question", "A review", ["review"], 0, false],
 	]);
 	assert.deepEqual(h.controls(), expected);
 });
@@ -265,3 +264,66 @@ for (const loaded of [false, true]) {
 		assert.deepEqual(clone(h.calls.requests[0][3]), []);
 	});
 }
+
+test("a brainstorm uses the backend's field names and is left out otherwise", async () => {
+	const api = readFileSync(new URL("../src/api.js", import.meta.url), "utf8");
+	const body = api.split("\tasync sendMessage(")[1].split("\n\t},\n")[0];
+	const requests = [];
+	const send = vm.runInNewContext(
+		`async function sendMessage(${body}\n}\nsendMessage;`,
+		{
+			conversationPath: (id) => id,
+			apiFetch: async (_path, options) => {
+				requests.push(JSON.parse(options.body));
+				return { ok: true, json: async () => ({}) };
+			},
+		},
+	);
+	await send("A", "Question", "", [], 2, true);
+	await send("A", "Question", "", [], 0, false);
+	assert.deepEqual(requests, [
+		{ content: "Question", brainstorm_rounds: 2, skip_shortlist: true },
+		{ content: "Question" },
+	]);
+});
+
+test("the form sends a brainstorm without the hidden negative prompt", async () => {
+	const form = readFileSync(
+		new URL("../src/components/ChatInterface.jsx", import.meta.url),
+		"utf8",
+	);
+	const start = "\tconst handleSubmit = async (e) => {";
+	const handler = form.split(start)[1].split("\n\tconst handleKeyDown")[0];
+	const sent = [];
+	for (const [brainstormRounds, skipShortlist] of [
+		[2, true],
+		[2, false],
+		[0, true],
+	]) {
+		const submit = vm.runInNewContext(`${start}${handler}\nhandleSubmit;`, {
+			input: "Question",
+			negativePrompt: "Costs",
+			brainstormRounds,
+			skipShortlist,
+			skillDraftIds: [],
+			currentConversationId: "A",
+			isCancelling: false,
+			promptMaxChars: 100,
+			negativePromptMaxChars: 100,
+			pendingSends: { current: new Set() },
+			setDrafts: () => {},
+			setInputError: () => {},
+			setSubmittingIds: () => {},
+			onSendMessage: async (...args) => {
+				sent.push(args);
+				return true;
+			},
+		});
+		await submit({ preventDefault: () => {} });
+	}
+	assert.deepEqual(clone(sent), [
+		["Question", "", [], 2, true],
+		["Question", "", [], 2, false],
+		["Question", "Costs", [], 0, false],
+	]);
+});

@@ -195,6 +195,23 @@ try:
     assert "ovens" in Session("skills").finish(0)[0]
     passed("show, export without overwriting, skills")
 
+    def brainstorm(*options: str) -> tuple[str, str]:
+        ask = Session("ask", "--brainstorm", *options, "Which oven?")
+        ask.expect("Configure Response Style")
+        ask.expect("leave: ")
+        ask.send("skip")
+        out, err = ask.finish(0)
+        assert "Peer reviews" not in err, err
+        return out, Session("show", run_id(err), "--stage", "ideas").finish(0)[0]
+
+    out, shown = brainstorm()
+    assert out == "Final answer\n", out
+    assert "# Shortlist\n\n1. Sell dough (idea 2)" in shown, shown
+    out, shown = brainstorm("--no-shortlist")  # This write-up forgot every idea.
+    assert "### 1. Share an oven" in out and "### 2. Sell dough" in out, out
+    assert "# Shortlist\n\nSkipped" in shown, shown
+    passed("ask --brainstorm: the best ideas, or all with --no-shortlist")
+
     ask = Session("ask", "Fail once")
     ask.expect("leave: ")
     ask.send("skip")

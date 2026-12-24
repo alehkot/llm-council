@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { setLoadingStage } from "../src/utils/conversationMerge.js";
 
 // Execute the production effect bodies, not a reimplementation of their logic.
 // The harness supplies effect cleanup, controlled promises, and store/API seams.
@@ -124,7 +125,7 @@ function harness(kind, overrides = {}) {
 		updateConversationById: (id, update) => update(state.conversationsById[id]),
 		findAssistantMessageIndexForStatus: (messages, status) =>
 			status.assistant_index ?? messages.length - 1,
-		ensureLoadingState: (message) => (message.loading ||= {}),
+		setLoadingStage,
 	};
 	const [start, end] = markers[kind];
 	assert.equal(source.split(start).length, 2, `Unique ${kind} start marker`);

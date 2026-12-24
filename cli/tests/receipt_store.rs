@@ -46,6 +46,8 @@ fn request() -> CreateRunRequest {
         negative_prompt: Some("do not change\n".into()),
         skill_ids: vec![Identifier::new("s-1".into()).unwrap()],
         refine: true,
+        brainstorm_rounds: 0,
+        skip_shortlist: false,
         interaction_policy: InteractionPolicy::Persistent,
         recovery_policy: RecoveryPolicy::ExplicitRetry,
     }

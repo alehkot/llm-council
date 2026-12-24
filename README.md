@@ -53,6 +53,32 @@ User Query
 Final Answer
 ```
 
+### Brainstorm mode
+
+The flow above converges on one answer. When you want options instead, set **Mode** below
+your question to a brainstorm of 1 to 5 rounds, or use `council ask --brainstorm` in the
+[CLI](cli/README.md). The council then works like this:
+
+1. **Rounds of ideas.** Every model lists ideas. In later rounds it sees all ideas so
+   far, without model names, and adds new ones. Nobody judges yet.
+2. **Grooming.** The chairman merges duplicates and keeps every distinct idea.
+3. **Shortlist.** The chairman chooses the best five without knowing whose ideas they are.
+4. **Write-up.** The chairman describes each shortlisted idea as a separate option, with
+   its risks and a cheap first step, instead of merging them into one recommendation.
+
+You can switch the shortlist off with the checkbox below **Mode** or with `--no-shortlist`.
+The write-up then covers every idea, without choosing or ranking. If it misses one, that
+idea is added at the end as it was groomed.
+
+If grooming gives no usable list, the members' own lists are used as they are. The
+write-up then chooses the ideas itself or, with the shortlist off, is followed by those
+lists in full.
+
+This takes about `models × rounds + 3` model calls: 9 for three models and two rounds, and
+one fewer without the shortlist. Prompt refinement, the response-style question and skills
+work as usual. Negative Mode, peer ranking, deliberation and the synthesis modes are not
+used.
+
 ## Features
 
 - **Multi-model consensus**: Leverage diverse perspectives from GPT, Claude,
@@ -105,6 +131,8 @@ Final Answer
 
 ### Advanced Features (Optional)
 
+- **Brainstorm mode**: Collect, groom and shortlist many ideas instead of converging on
+  one answer. You choose it per question; see [Brainstorm mode](#brainstorm-mode).
 - **Negative Mode**: Models identify gaps, risks, and blind spots in responses.
 - **Deliberation**: Models revise their answers after seeing peer feedback.
 - **Interactive Mode**: Inline prompts for user guidance during processing.
@@ -346,6 +374,7 @@ llm-council/
 │   ├── main.py             # FastAPI app entry point & routes
 │   ├── config.py           # Configuration management
 │   ├── council.py          # Deliberation & Synthesis logic
+│   ├── brainstorm.py       # Ideas, grooming & shortlist
 │   ├── langgraph_flow.py   # LangGraph workflow orchestration
 │   ├── consultation_manager.py # Async task orchestration
 │   ├── skills.py           # Agent Skill ingest, storage & prompt rendering
@@ -745,7 +774,8 @@ The sample also sets all helper models to Codex, replacing stale API model IDs.
 `CHAIRMAN_MODEL` also selects ACP synthesis. In this mode `SYNTHESIS_BACKEND`
 is always `acp`; the legacy `SYNTHESIS_AGENT_MODEL` and effort settings do not
 apply. Existing per-call timeouts still apply, and
-`SYNTHESIS_AGENT_TIMEOUT_SECONDS` bounds synthesis.
+`SYNTHESIS_AGENT_TIMEOUT_SECONDS` bounds synthesis and the chairman's other calls in a
+brainstorm.
 
 Each call gets its own process and temporary session directory. Children receive
 an allowlisted environment without API keys or cloud/gateway routing variables.

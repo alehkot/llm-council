@@ -47,6 +47,13 @@ const SYNTHESIS_MODES = [
 	},
 ];
 
+// Not offered for another synthesis: that needs peer reviews, and a brainstorm has none.
+const BRAINSTORM_MODE = {
+	value: "brainstorm",
+	label: "Brainstorm",
+	description: "Separate options, not one answer",
+};
+
 /**
  * Format a timestamp for display in tabs.
  * Shows time in HH:MM format.
@@ -198,9 +205,11 @@ export default function Stage3({
 		activeVersion.mode === currentVersion.mode;
 
 	// Get display info for the current synthesis mode
-	const currentModeInfo =
-		SYNTHESIS_MODES.find((m) => m.value === activeVersion?.mode) ||
-		SYNTHESIS_MODES[1];
+	const isBrainstorm = activeVersion?.mode === BRAINSTORM_MODE.value;
+	const currentModeInfo = isBrainstorm
+		? BRAINSTORM_MODE
+		: SYNTHESIS_MODES.find((m) => m.value === activeVersion?.mode) ||
+			SYNTHESIS_MODES[1];
 
 	// Calculate which modes are missing (for "Generate All Missing" button)
 	const existingModes = useMemo(() => {
@@ -329,7 +338,8 @@ export default function Stage3({
 	}
 
 	const modelLabel = formatModelName(activeVersion?.model);
-	const canResynthesize = conversationId && messageIndex !== undefined;
+	const canExport = conversationId && messageIndex !== undefined;
+	const canResynthesize = canExport && !isBrainstorm;
 	const hasMultipleVersions = stage3Data.versions.length > 1;
 
 	return (
@@ -338,7 +348,9 @@ export default function Stage3({
 				<div className="flex flex-wrap items-start justify-between gap-3">
 					<div className="space-y-2">
 						<CardTitle className="stage3-title text-base">
-							Stage 3: Final Council Answer
+							{isBrainstorm
+								? "Final Write-up"
+								: "Stage 3: Final Council Answer"}
 						</CardTitle>
 						<div className="flex flex-wrap items-center gap-2">
 							<Badge
@@ -431,7 +443,7 @@ export default function Stage3({
 								</>
 							)}
 						</Button>
-						{canResynthesize && (
+						{canExport && (
 							<ExportMarkdownButton
 								conversationId={conversationId}
 								messageIndex={messageIndex}
@@ -449,7 +461,11 @@ export default function Stage3({
 								<DialogHeader className="flex-none border-b border-border/60 bg-background/80 px-6 py-4">
 									<div className="flex items-start justify-between gap-4">
 										<div className="space-y-1">
-											<DialogTitle>Final Council Answer</DialogTitle>
+											<DialogTitle>
+												{isBrainstorm
+													? "Final Write-up"
+													: "Final Council Answer"}
+											</DialogTitle>
 											<DialogDescription>
 												Chairman: {modelLabel}
 											</DialogDescription>

@@ -416,6 +416,34 @@ def build_export_filename(title: Optional[str], request_number: Optional[int]) -
     return f"llm-council-{slug}{request_suffix}-context.md"
 
 
+def _append_brainstorm_sections(lines: List[str], board: Dict[str, Any]) -> None:
+    ideas = board.get("ideas") or []
+    lines.extend(["## Groomed Ideas", ""])
+    for idea in ideas:
+        lines.extend([f"### {idea['id']}. {idea['title']}", ""])
+        if idea["details"]:
+            lines.extend([idea["details"], ""])
+        if idea["models"]:
+            lines.extend([f"_Suggested by: {', '.join(idea['models'])}._", ""])
+    if not ideas:
+        lines.extend(["_The ideas are not groomed yet._", ""])
+
+    lines.extend(["## Shortlist", ""])
+    titles = {idea["id"]: idea["title"] for idea in ideas}
+    shortlist = board.get("shortlist") or []
+    if board.get("skip_shortlist"):
+        lines.append("_Skipped, so every idea is an option._")
+    elif "shortlist" not in board:
+        lines.append("_The shortlist is not available yet._")
+    elif not shortlist:
+        lines.append("_There is no shortlist._")
+    for place, number in enumerate(shortlist, start=1):
+        lines.append(f"{place}. {titles[number]} (idea {number})")
+    lines.append("")
+    if board.get("reasons"):
+        _append_markdown_section(lines, "Reasons", board["reasons"])
+
+
 def build_markdown_export(
     conversation: Dict[str, Any],
     message: Dict[str, Any],
@@ -439,6 +467,7 @@ def build_markdown_export(
         raw_skills_metadata if isinstance(raw_skills_metadata, dict) else None
     )
     excluded_models = set(metadata.get("excluded_models") or [])
+    board = metadata.get("brainstorm")
 
     label_by_model: Dict[str, str] = {}
     for label, model in label_to_model.items():
@@ -482,7 +511,9 @@ def build_markdown_export(
             lines.append(f"| {label} | `{model}` |")
         lines.append("")
 
-    lines.extend(["## Stage 1: Individual Responses", ""])
+    lines.extend(
+        ["## Ideas by Model" if board else "## Stage 1: Individual Responses", ""]
+    )
     if stage1:
         used_stage1_labels: set[str] = set()
         for index, response in enumerate(stage1):
@@ -493,7 +524,7 @@ def build_markdown_export(
                 label_by_model,
                 used_stage1_labels,
             )
-            lines.append(f"### {label} ({model})")
+            lines.append(f"### {model}" if board else f"### {label} ({model})")
             lines.append("")
             status_flags = []
             if response.get("failed"):
@@ -511,7 +542,7 @@ def build_markdown_export(
     else:
         lines.extend(["_Stage 1 data is not available yet._", ""])
 
-    if negative:
+    if negative and not board:
         lines.extend(["## Negative Mode", ""])
         lines.append(f"- Enabled: {'Yes' if negative.get('enabled') else 'No'}")
         lines.append("")
@@ -557,7 +588,10 @@ def build_markdown_export(
                 )
             lines.append("")
 
-    lines.extend(["## Stage 2: Peer Rankings", ""])
+    if board:
+        _append_brainstorm_sections(lines, board)
+    else:
+        lines.extend(["## Stage 2: Peer Rankings", ""])
     if stage2:
         for ranking in stage2:
             model = ranking.get("model") or "unknown"
@@ -586,7 +620,7 @@ def build_markdown_export(
                     else:
                         lines.append(f"{rank_index}. {label}")
                 lines.append("")
-    else:
+    elif not board:
         lines.extend(["_Stage 2 data is not available yet._", ""])
 
     if aggregate_rankings:
@@ -644,7 +678,7 @@ def build_markdown_export(
                 ["_Deliberation was enabled, but no revisions were captured._", ""]
             )
 
-    lines.extend(["## Stage 3: Synthesis", ""])
+    lines.extend(["## Final Write-up" if board else "## Stage 3: Synthesis", ""])
     if stage3:
         current = stage3.get("current") or {}
         current_model = current.get("model") or "unknown"

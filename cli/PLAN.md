@@ -94,10 +94,11 @@ Commands that mutate work always name a particular run; avoid an implicit
 | `council ask --file question.md` | Read the question from a UTF-8 file. `council ask -` reads stdin; argument-free `ask` opens the configured editor. |
 | `council ask --refine --file question.md` | Explicitly request the existing backend prompt-refinement workflow. Rust renders its questions and does not perform refinement itself. |
 | `council ask --skill SKILL_ID "QUESTION"` | Select an installed skill; repeat the flag for several skills. Validate against backend limits. |
+| `council ask --brainstorm[=ROUNDS] "QUESTION"` | Collect, groom and shortlist ideas instead of converging on one answer; two rounds by default, at most five. `--no-shortlist` returns every idea. |
 | `council ask --detach --file question.md` | Submit and return a run receipt immediately. Unanswered questions remain pending on the backend. |
 | `council resume RUN` | Reattach to running work, answer a pending question, or show a completed result. If interrupted work needs retry, explain what will repeat and ask first. |
 | `council show RUN` | Display the saved final answer, or current state if no final answer exists. |
-| `council show RUN --stage answers` | Display individual member answers. Also support `reviews`, `negative`, `deliberation`, and `all`; report stages that did not run. |
+| `council show RUN --stage answers` | Display individual member answers. Also support `reviews`, `negative`, `deliberation`, `ideas`, and `all`; report stages that did not run. |
 | `council history` | List saved runs with ID, date, status, and a question/title excerpt; include unfinished work. |
 | `council export RUN --output report.md` | Export the backend's existing complete Markdown evidence document. Do not overwrite an existing file without explicit consent. |
 | `council cancel RUN` | Cancel this run, including a queued or paused run, without clearing its conversation's entire queue. |

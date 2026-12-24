@@ -44,6 +44,25 @@ class AgentSynthesisTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["response"], "Final answer")
                 self.assertTrue(Path(result["workspace"], "result.md").exists())
 
+    def test_workspace_instructions_fit_the_mode(self):
+        tasks = agent_synthesis.BRAINSTORM_TASKS
+        expected = tasks | {"consensus": agent_synthesis.SYNTHESIS_GUIDANCE}
+        for strategy, guidance in expected.items():
+            artifacts = {
+                "question": "q",
+                "guidance": {"strategy": strategy},
+                "evidence": {},
+            }
+            with (
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(agent_synthesis, "SYNTHESIS_AGENT_DIR", tmp),
+            ):
+                workspace = agent_synthesis.export_workspace(artifacts)
+                for name in ("AGENTS.md", "CLAUDE.md"):
+                    text = (workspace / name).read_text()
+                    self.assertIn(guidance, text)
+                    self.assertEqual("brainstorm" in text, strategy in tasks)
+
     async def test_timeout_terminates_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             executable = Path(tmp) / "fake-cli"

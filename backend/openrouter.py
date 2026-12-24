@@ -452,7 +452,15 @@ async def query_model(
             add_usage(response)
         return response
 
-    prose_stages = {"stage1", "stage3", "deliberation", "side_chat"}
+    prose_stages = {
+        "stage1",
+        "stage3",
+        "deliberation",
+        "side_chat",
+        "brainstorm",
+        "grooming",
+        "shortlist",
+    }
     current = [dict(message) for message in messages]
     content_parts: List[str] = []
     try:
