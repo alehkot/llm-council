@@ -55,31 +55,6 @@ async fn probes_exact_origin_path_with_in_memory_key() {
 }
 
 #[tokio::test]
-async fn reuses_one_http_connection_for_safe_config_reads() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin =
-        BackendOrigin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    let task = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        for _ in 0..2 {
-            read_headers(&mut stream).await;
-            let body = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{CONFIG}",
-                CONFIG.len()
-            );
-            stream.write_all(body.as_bytes()).await.unwrap();
-        }
-    });
-    let mut client = ConfigClient::new(origin, KEY).unwrap();
-    client.probe().await.unwrap();
-    client.probe().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
 async fn redirects_never_forward_key_or_request_to_another_origin() {
     let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let redirect = format!("HTTP/1.1 302 Found\r\nLocation: http://{}/stolen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", destination.local_addr().unwrap());
@@ -367,4 +342,35 @@ async fn setup_probe_rejects_future_versions_bad_limits_and_auth_retries() {
         }
         task.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_long_pause_does_not_reuse_a_connection_the_backend_closed() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin =
+        BackendOrigin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                CONFIG.len()
+            );
+            stream.write_all((head + CONFIG).as_bytes()).unwrap();
+            // Keep the connection alive for a moment, then close it as uvicorn does.
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let mut client = ConfigClient::new(origin, KEY).unwrap();
+    client.probe().await.unwrap();
+    // A terminal question blocks the only thread, so the client cannot see the close.
+    std::thread::sleep(Duration::from_millis(300));
+    client.probe().await.unwrap();
 }

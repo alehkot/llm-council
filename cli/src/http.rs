@@ -90,6 +90,9 @@ impl ConfigClient {
             .no_proxy()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
+            // While a question blocks this thread, the backend closes idle connections
+            // unnoticed, and the next request on one would be lost.
+            .pool_max_idle_per_host(0)
             .timeout(timeout)
             .connect_timeout(Duration::from_secs(5).min(timeout))
             .build()
