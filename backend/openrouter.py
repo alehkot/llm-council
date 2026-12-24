@@ -457,6 +457,7 @@ async def query_model(
         "stage3",
         "deliberation",
         "side_chat",
+        "directions",
         "brainstorm",
         "grooming",
         "shortlist",

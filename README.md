@@ -59,15 +59,22 @@ The flow above converges on one answer. When you want options instead, set **Mod
 your question to a brainstorm of 1 to 5 rounds, or use `council ask --brainstorm` in the
 [CLI](cli/README.md). The council then works like this:
 
-1. **Rounds of ideas.** Every model writes its ideas in the same short form: a title and
+1. **Directions.** The chairman splits the question into up to six directions, which are
+   shared out among the models, because models with the same prompt have much the same
+   ideas.
+2. **Rounds of ideas.** Every model writes its ideas in the same short form: a title and
    one to three sentences. In later rounds it sees the titles of all ideas so far, without
-   model names, and adds new ones. Nobody judges yet.
-2. **Grooming.** The chairman finds duplicates and sorts the ideas into at most eight
-   themes. It answers only with theme names and idea numbers, and the backend does the
+   model names, and adds new ones, mostly to the thinner half of the themes. Nobody
+   judges yet.
+3. **Grooming after every round.** The chairman finds duplicates and sorts the new ideas
+   into at most eight themes, which start with the directions. It sees earlier ideas only
+   by title. It answers only with theme names and idea numbers, and the backend does the
    merging, so no idea is reworded or lost. A merged idea names the other titles it was
-   suggested under, and ideas without a theme are listed as "Other ideas".
-3. **Shortlist.** The chairman chooses the best five without knowing whose ideas they are.
-4. **Write-up.** The chairman describes each shortlisted idea as a separate option, with
+   suggested under, and ideas without a theme are listed as "Other ideas". If every model
+   replied and a round still adds less than one new idea for each of them, the remaining
+   rounds are skipped.
+4. **Shortlist.** The chairman chooses the best five without knowing whose ideas they are.
+5. **Write-up.** The chairman describes each shortlisted idea as a separate option, with
    its risks and a cheap first step, instead of merging them into one recommendation.
 
 You can switch the shortlist off with the checkbox below **Mode** or with `--no-shortlist`.
@@ -76,19 +83,20 @@ time, with at most eight ideas in one model call, so a long list does not have t
 one reply. An idea that the write-up misses, or whose part fails, is added as it was
 collected.
 
-If a model ignores the short form, later rounds see only the start of its reply, and the
-chairman copies its ideas into the form before grooming. If the chairman's grooming cannot
-be read, all ideas are kept without themes, duplicates included. If its shortlist cannot be
-read, the write-up chooses from short versions of all ideas. In the CLI, a call that fails
-pauses the run until you agree to send it again.
+If a model ignores the short form, the chairman copies its ideas into the form before
+grooming. If there are no directions, every model gets the whole question. If the grooming
+fails, the ideas of that round are kept without themes, duplicates included, until the next
+round is groomed. If the shortlist fails, the write-up chooses from short versions of all
+ideas. In the CLI, a failed call pauses the run until you agree to send it again, except
+for the directions.
 
-This takes about `models × rounds + 3` model calls: 9 for three models and two rounds.
-Without the shortlist it takes `models × rounds + 1`, plus one for each theme and for each
-further eight ideas in a long theme. Each reply that has to be copied into the short form
-takes one more. `CHAIRMAN_MODEL` does the grooming and the shortlist;
-the write-up uses `SYNTHESIS_BACKEND`, like any final answer. Prompt refinement, the
-response-style question and skills work as usual. Negative Mode, peer ranking, deliberation
-and the synthesis modes are not used.
+This takes about `(models + 1) × rounds + 3` model calls: 11 for three models and two
+rounds. Without the shortlist it takes `(models + 1) × rounds + 1`, plus one for each theme
+and one more for every further eight ideas, or part of eight, in a long theme. Each reply
+that has to be copied into the short form takes one more. `CHAIRMAN_MODEL` does the
+directions, the grooming and the shortlist; the write-up uses `SYNTHESIS_BACKEND`, like
+any final answer. Prompt refinement, the response-style question and skills work as usual.
+Negative Mode, peer ranking, deliberation and the synthesis modes are not used.
 
 ## Features
 
@@ -385,7 +393,7 @@ llm-council/
 │   ├── main.py             # FastAPI app entry point & routes
 │   ├── config.py           # Configuration management
 │   ├── council.py          # Deliberation & Synthesis logic
-│   ├── brainstorm.py       # Ideas, grooming & shortlist
+│   ├── brainstorm.py       # Directions, ideas, grooming & shortlist
 │   ├── langgraph_flow.py   # LangGraph workflow orchestration
 │   ├── consultation_manager.py # Async task orchestration
 │   ├── skills.py           # Agent Skill ingest, storage & prompt rendering

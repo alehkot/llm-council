@@ -59,7 +59,7 @@ const EMPTY_DRAFT = {
 	brainstormRounds: 0,
 	skipShortlist: false,
 };
-const BRAINSTORM_STAGES = ["brainstorm", "grooming", "shortlist"];
+const BRAINSTORM_STAGES = ["directions", "brainstorm", "grooming", "shortlist"];
 const NEGATIVE_PROMPT_EXAMPLES = [
 	{
 		label: "Risk review",
@@ -198,8 +198,7 @@ export default function ChatInterface({
 			? Object.entries(lastMessage.loading).find(([, v]) => v)?.[0]
 			: null;
 	const lastBoard = lastMessage?.metadata?.brainstorm;
-	const brainstormRound =
-		lastBoard && Math.min(lastBoard.rounds_done + 1, lastBoard.rounds);
+	const brainstormRound = lastBoard && lastBoard.rounds_groomed + 1;
 
 	// Announce loading state changes to screen readers
 	useEffect(() => {
@@ -208,6 +207,7 @@ export default function ChatInterface({
 			negative: "Negative Mode: Scoring gaps and risks",
 			stage2: "Stage 2: Peer rankings in progress",
 			deliberation: "Deliberation: Models revising based on feedback",
+			directions: "Directions: The chairman is splitting up the question",
 			brainstorm: `Brainstorm: Collecting ideas, round ${brainstormRound}`,
 			grooming: "Grooming: Merging duplicates and finding themes",
 			shortlist: "Shortlist: The chairman is choosing",
@@ -1081,15 +1081,17 @@ export default function ChatInterface({
 								How a brainstorm works
 							</p>
 							<ol className="mt-2 list-decimal space-y-1 pl-5">
+								<li>The chairman splits the question into directions.</li>
 								<li>
-									Every model lists ideas
+									Every model lists ideas in its own directions
 									{brainstormRounds > 1 &&
 										", then adds new ones after seeing everyone’s"}
 									.
 								</li>
 								<li>
-									The chairman grooms the list: it merges duplicates and sorts
-									the ideas into themes.
+									The chairman grooms the list
+									{brainstormRounds > 1 && " after every round"}: it merges
+									duplicates and sorts the ideas into themes.
 								</li>
 								{!skipShortlist && (
 									<li>The chairman shortlists the best five.</li>
@@ -1103,7 +1105,8 @@ export default function ChatInterface({
 							{councilSize > 0 && (
 								<p className="mt-2">
 									About{" "}
-									{councilSize * brainstormRounds + (skipShortlist ? 1 : 3)}{" "}
+									{(councilSize + 1) * brainstormRounds +
+										(skipShortlist ? 1 : 3)}{" "}
 									model calls
 									{skipShortlist && ", plus at least one for each theme"}.
 									Negative Mode is not used.

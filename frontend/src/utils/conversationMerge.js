@@ -83,6 +83,7 @@ const STAGES = [
 	"negative",
 	"stage2",
 	"deliberation",
+	"directions",
 	"brainstorm",
 	"grooming",
 	"shortlist",

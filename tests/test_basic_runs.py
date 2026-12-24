@@ -203,6 +203,8 @@ class FakeCouncil(unittest.IsolatedAsyncioTestCase):
             )
         if stage == "stage2":
             return "Reasons\nFINAL RANKING:\n1. Response A\n2. Response B"
+        if stage == "directions":
+            return json.dumps({"directions": ["Capacity", "Sales"]})
         if stage == "brainstorm":
             return (
                 "### 1. Share an oven\nRent idle hours.\n\n"

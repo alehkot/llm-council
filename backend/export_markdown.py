@@ -431,6 +431,9 @@ def _append_brainstorm_sections(lines: List[str], board: Dict[str, Any]) -> None
             lines.extend([f"_Suggested by: {', '.join(idea['models'])}._", ""])
     if not ideas:
         lines.extend(["_The ideas are not groomed yet._", ""])
+    if board.get("stopped_early"):
+        note = f"Stopped after round {board['rounds_done']} of {board['rounds']}"
+        lines.extend([f"_{note}, because it added almost nothing new._", ""])
 
     lines.extend(["## Shortlist", ""])
     titles = {idea["id"]: idea["title"] for idea in ideas}

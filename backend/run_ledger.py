@@ -24,7 +24,7 @@ DIVERGED = (
     "during the run. Nothing was sent again; saved stages are still available."
 )
 # The workflow has its own fallback for these, so losing one is not worth a question.
-_OPTIONAL_STAGES = {"skill_selection", "skill_references"}
+_OPTIONAL_STAGES = {"skill_selection", "skill_references", "directions"}
 
 
 class RunStopped(BaseException):

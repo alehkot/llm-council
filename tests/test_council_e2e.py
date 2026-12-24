@@ -175,6 +175,8 @@ class CouncilE2ETests(unittest.TestCase):
             )
         elif stage == "deliberation":
             content = f"REVISED {model}: compare total rental cost and track peak demand before buying."
+        elif stage == "directions":
+            content = json.dumps({"directions": ["Capacity", "Sales"]})
         elif stage == "brainstorm":
             content = (
                 "### 1. Share an oven\nRent idle hours.\n### 2. Sell dough\nNo oven."
@@ -445,15 +447,29 @@ class CouncilE2ETests(unittest.TestCase):
         for wrong in ({"negative_prompt": "Costs"}, {"brainstorm_rounds": 6}):
             refused = self.client.post(f"{url}/message", json=body | wrong)
             self.assertIn(refused.status_code, (400, 422))
+        spy = patch.object(
+            storage,
+            "update_assistant_message",
+            wraps=storage.update_assistant_message,
+        )
+        update = spy.start()
+        self.addCleanup(spy.stop)
         with patch.object(council, "SYNTHESIS_BACKEND", "openrouter"):
             self.client.post(f"{url}/message", json=body)
             self.manager._executor.shutdown(wait=True)
+            shown = [
+                call.args[2].get("metadata", {}).get("status")
+                for call in update.mock_calls
+            ]
+            steps = ["directions", *["brainstorm", "grooming"] * 2, "shortlist"]
+            self.assertEqual([*filter(None, shown)], [*steps, "stage3", "complete"])
             self.assertEqual(
                 stages(),
                 {
                     "title": 1,
+                    "directions": 1,
                     "brainstorm": 4,
-                    "grooming": 1,
+                    "grooming": 2,
                     "shortlist": 1,
                     "stage3": 1,
                 },
@@ -470,42 +486,71 @@ class CouncilE2ETests(unittest.TestCase):
             )
             self.assertEqual(refused.status_code, 400, refused.text)
 
-            # The backend stopped in the second round, in the chairman's choice, and,
-            # with a skipped shortlist, in the grooming and after half of the write-up.
-            groomed = {"rounds": 2, "rounds_done": 2, "ideas": board["ideas"]}
-            every_idea = groomed | {"skip_shortlist": True}
-            spy = patch.object(
-                storage,
-                "update_assistant_message",
-                wraps=storage.update_assistant_message,
-            )
-            update = spy.start()
-            self.addCleanup(spy.stop)
-            for status, saved_board, parts, repeated, finished in (
+            # The backend stopped in the directions, in the second round, in the choice
+            # after an early end, and, with a skipped shortlist, between a round and its
+            # grooming and after half of the write-up.
+            answers = message["stage1"]
+            first_round = [
+                answer | {"response": answer["response"].split("\n\n### Round 2")[0]}
+                for answer in answers
+            ]
+            started = {"rounds": 2, "rounds_done": 0}
+            groomed = {key: board[key] for key in ("directions", "ideas")}
+            early = {"rounds": 3, "stopped_early": True}
+            every_idea = {
+                key: value
+                for key, value in board.items()
+                if key not in ("shortlist", "reasons")
+            } | {"skip_shortlist": True}
+            for status, replies, saved_board, parts, repeated, finished in (
+                (
+                    "directions",
+                    None,
+                    started,
+                    {},
+                    {
+                        "directions": 1,
+                        "brainstorm": 4,
+                        "grooming": 2,
+                        "shortlist": 1,
+                        "stage3": 1,
+                    },
+                    board,
+                ),
                 (
                     "brainstorm",
-                    {"rounds": 2, "rounds_done": 1},
+                    first_round,
+                    groomed | {"rounds": 2, "rounds_done": 1, "rounds_groomed": 1},
                     {},
                     {"brainstorm": 2, "grooming": 1, "shortlist": 1, "stage3": 1},
                     board,
                 ),
-                ("shortlist", groomed, {}, {"shortlist": 1, "stage3": 1}, board),
                 (
-                    "grooming",
-                    {"rounds": 2, "rounds_done": 2, "skip_shortlist": True},
+                    "shortlist",
+                    answers,
+                    every_idea | early | {"skip_shortlist": False},
+                    {},
+                    {"shortlist": 1, "stage3": 1},
+                    board | early,
+                ),
+                (
+                    "brainstorm",
+                    answers,
+                    every_idea | {"rounds_groomed": 1},
                     {},
                     {"grooming": 1, "stage3": 2},
                     every_idea,
                 ),
                 (
                     "stage3",
+                    answers,
                     every_idea,
                     {"Capacity": "Written before."},
                     {"stage3": 1},
                     every_idea,
                 ),
             ):
-                message["stage3"] = None
+                message |= {"stage1": replies, "stage2": None, "stage3": None}
                 message["metadata"]["status"] = status
                 message["metadata"]["brainstorm"] = saved_board
                 message["metadata"]["resume"]["write_up"] = parts
@@ -517,6 +562,7 @@ class CouncilE2ETests(unittest.TestCase):
                 manager._executor.shutdown(wait=True)
                 self.assertEqual(stages(), repeated)
                 saved = self.client.get(url).json()["messages"][-1]
+                self.assertEqual(saved["stage1"], answers)
                 self.assertEqual(saved["metadata"]["brainstorm"], finished)
                 self.assertFalse(saved["metadata"]["resume"].get("write_up"))
             # Each part was saved when it was written. The last run started with one.

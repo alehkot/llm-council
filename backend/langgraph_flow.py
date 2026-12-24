@@ -27,7 +27,11 @@ from . import skills, storage
 from .brainstorm import (
     collect_ideas,
     groom_ideas,
+    plan_directions,
+    ran_dry,
+    round_replies,
     shortlist_ideas,
+    themes_of,
     write_up_ideas,
     write_up_parts,
 )
@@ -1373,7 +1377,7 @@ def build_council_graph(context: FlowContext):
         }
 
     async def brainstorm_node(state: CouncilState) -> Dict[str, Any]:
-        """Collect, groom and shortlist ideas. A resumed run skips finished steps."""
+        """Collect and groom ideas, then shortlist. A resumed run skips finished steps."""
         if context.is_cancelled():
             return _cancel_state()
         await _ensure_skills_runtime(context, state)
@@ -1381,7 +1385,8 @@ def build_council_graph(context: FlowContext):
         question = state["user_query"]
         rounds = context.brainstorm_rounds
         ideas_by_model = state.get("stage1") or []
-        board = {"rounds_done": 0, **(metadata.get("brainstorm") or {})}
+        board = {"rounds_done": 0, "rounds_groomed": 0}
+        board |= metadata.get("brainstorm") or {}
         board |= {"rounds": rounds, "skip_shortlist": context.skip_shortlist}
 
         async def step(
@@ -1402,43 +1407,68 @@ def build_council_graph(context: FlowContext):
         async def save(**updates: Any) -> None:
             board.update(updates)
             await context.update_message(
-                {"stage1": ideas_by_model, "metadata": {"brainstorm": dict(board)}}
+                {
+                    "stage1": ideas_by_model or None,
+                    "metadata": {"brainstorm": dict(board)},
+                }
             )
 
-        for number in range(board["rounds_done"] + 1, rounds + 1):
-            ideas_by_model = await step(
-                "brainstorm",
-                COUNCIL_MODELS,
-                collect_ideas,
-                COUNCIL_MODELS,
-                question,
-                ideas_by_model,
-                number,
-                rounds,
-                _stage1_system_prompt(context),
-            )
-            if context.is_cancelled():
-                return _cancel_state()
-            if all(entry["failed"] for entry in ideas_by_model):
-                await context.update_message({"stage1": ideas_by_model})
-                return {"error": "All models failed to respond. Please try again."}
-            await save(rounds_done=number)
-        if "ideas" not in board:
-            ideas = await step(
-                "grooming",
+        if "directions" not in board:
+            directions = await step(
+                "directions",
                 [CHAIRMAN_MODEL],
-                groom_ideas,
+                plan_directions,
                 CHAIRMAN_MODEL,
                 question,
-                ideas_by_model,
             )
             if context.is_cancelled():
                 return _cancel_state()
-            if not ideas:
-                return {
-                    "error": "The council's replies hold no ideas. Ask the question again."
-                }
-            await save(ideas=ideas)
+            await save(directions=directions)
+        for number in range(1, rounds + 1):
+            if board.get("stopped_early"):
+                break
+            if board["rounds_done"] < number:
+                ideas_by_model = await step(
+                    "brainstorm",
+                    COUNCIL_MODELS,
+                    collect_ideas,
+                    COUNCIL_MODELS,
+                    question,
+                    ideas_by_model,
+                    themes_of(board),
+                    number,
+                    rounds,
+                    _stage1_system_prompt(context),
+                )
+                if context.is_cancelled():
+                    return _cancel_state()
+                if all(entry["failed"] for entry in ideas_by_model):
+                    await context.update_message({"stage1": ideas_by_model})
+                    return {"error": "All models failed to respond. Please try again."}
+                await save(rounds_done=number)
+            if board["rounds_groomed"] < number:
+                replies = round_replies(ideas_by_model, number)
+                ideas = await step(
+                    "grooming",
+                    [CHAIRMAN_MODEL],
+                    groom_ideas,
+                    CHAIRMAN_MODEL,
+                    question,
+                    themes_of(board),
+                    replies,
+                )
+                if context.is_cancelled():
+                    return _cancel_state()
+                dry = ran_dry(board, ideas, replies, len(ideas_by_model))
+                await save(
+                    ideas=ideas,
+                    rounds_groomed=number,
+                    stopped_early=dry and number < rounds,
+                )
+        if not board["ideas"]:
+            return {
+                "error": "The council's replies hold no ideas. Ask the question again."
+            }
         if "shortlist" not in board and not context.skip_shortlist:
             result = await step(
                 "shortlist",

@@ -11,10 +11,11 @@ import {
 } from "./ui/card";
 
 function runningText(stage, board) {
+	if (stage === "directions") {
+		return "Directions: the chairman is splitting up the question…";
+	}
 	if (stage === "brainstorm") {
-		// The last round is saved as done a moment before the next stage starts.
-		const round = Math.min(board.rounds_done + 1, board.rounds);
-		return `Brainstorm round ${round} of ${board.rounds}: collecting ideas…`;
+		return `Brainstorm round ${board.rounds_groomed + 1} of ${board.rounds}: collecting ideas…`;
 	}
 	if (stage === "grooming") {
 		return "Grooming: merging duplicates and finding themes…";
@@ -42,6 +43,8 @@ export default function BrainstormStage({ board, runningStage, progress }) {
 								{ideas.length} ideas, in no order of merit.
 								{board.skip_shortlist &&
 									" The shortlist is off, so every idea is an option."}
+								{board.stopped_early &&
+									` Stopped after round ${board.rounds_done} of ${board.rounds}, because it added almost nothing new.`}
 							</CardDescription>
 						)}
 					</CardHeader>
@@ -126,6 +129,11 @@ export default function BrainstormStage({ board, runningStage, progress }) {
 								{runningText(runningStage, board)}
 							</span>
 						</div>
+						{ideas.length === 0 && board.directions?.length > 0 && (
+							<p className="break-words">
+								Directions: {board.directions.join("; ")}
+							</p>
+						)}
 						<StageProgress progress={progress} />
 					</CardContent>
 				</Card>

@@ -192,7 +192,7 @@ fn history_line(state: &RunSnapshot) -> String {
     }
     row
 }
-/// Where the run is, for stderr: the stage and how many members have finished it.
+/// Where the run is, for stderr: the stage and how many of its calls are finished.
 fn progress(state: &RunSnapshot) -> String {
     if state.lifecycle == RunLifecycle::Queued {
         return "Queued".to_owned();
@@ -205,6 +205,7 @@ fn progress(state: &RunSnapshot) -> String {
         "negative" => "Critiques",
         "stage2" => "Peer reviews",
         "deliberation" => "Revisions",
+        "directions" => "Directions",
         "brainstorm" => "Ideas",
         "grooming" => "Grooming",
         "shortlist" => "Shortlist",
@@ -213,11 +214,10 @@ fn progress(state: &RunSnapshot) -> String {
         _ => "Preparing",
     }
     .to_owned();
-    // A round is saved as done just after its last count, so only an open one is named.
-    if stage == "brainstorm" && count("completed") != count("total") {
+    if stage == "brainstorm" {
         let board = state.stages.get("brainstorm");
-        let done = board.and_then(|board| board["rounds_done"].as_u64());
-        line += &format!(", round {}", done.unwrap_or(0) + 1);
+        let groomed = board.and_then(|board| board["rounds_groomed"].as_u64());
+        line += &format!(", round {}", groomed.unwrap_or(0) + 1);
     }
     if let (Some(completed), Some(total)) = (count("completed"), count("total")) {
         line += &format!(": {completed} of {total}");
@@ -314,6 +314,12 @@ fn ideas_text(ideas: &[Value], board: &Value, missing: &str) -> String {
         }
         parts.push(format!("### {}. {}", idea["id"], text(&idea["title"])));
         parts.push(text(&idea["details"]));
+    }
+    if board["stopped_early"] == true {
+        parts.push(format!(
+            "Stopped after round {} of {}, because it added almost nothing new.",
+            board["rounds_done"], board["rounds"]
+        ));
     }
     parts.push("# Shortlist".to_owned());
     let places: Vec<_> = (list("shortlist").iter().zip(1..))
@@ -664,9 +670,9 @@ mod tests {
             progress(&run)
         };
         assert_eq!(counts(1), "Ideas, round 1: 1 of 2");
-        assert_eq!(counts(2), "Ideas: 2 of 2");
+        assert_eq!(counts(2), "Ideas, round 1: 2 of 2");
         run.stages
-            .insert("brainstorm".into(), json!({"rounds_done": 1}));
+            .insert("brainstorm".into(), json!({"rounds_groomed": 1}));
         run.provenance.get_mut("progress").unwrap()["brainstorm"]["completed"] = json!(0);
         assert_eq!(progress(&run), "Ideas, round 2: 0 of 2");
         run.lifecycle = RunLifecycle::Queued;
@@ -717,7 +723,10 @@ mod tests {
                         {"id": 3, "theme": "Dough", "title": "Sell", "details": ""}
                     ],
                     "shortlist": [3],
-                    "reasons": "Sell pays."
+                    "reasons": "Sell pays.",
+                    "rounds": 3,
+                    "rounds_done": 2,
+                    "stopped_early": true
                 },
                 "stage3": {"response": "Options"}
             }
@@ -727,6 +736,7 @@ mod tests {
             "# Ideas by member\n\n## test/a\n\n1. Share\n\n\
              # Ideas\n\n## Ovens\n\n### 1. Share\n\nRent it.\n\n### 2. Lease\n\n\
              ## Dough\n\n### 3. Sell\n\n\
+             Stopped after round 2 of 3, because it added almost nothing new.\n\n\
              # Shortlist\n\n1. Sell (idea 3)\n\nSell pays.\n\n\
              # Final answer\n\nOptions"
         );

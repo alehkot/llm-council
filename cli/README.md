@@ -47,12 +47,14 @@ council ask --detach 'Work in the background'
 The editor is `$VISUAL`, `$EDITOR` or `vi`. `--negative-prompt` names concerns for the
 critique stage and needs negative mode on the backend.
 
-`--brainstorm` collects many ideas instead of converging on one answer. Every member adds
-ideas in each round (1 to 5, two by default), then the chairman merges duplicates, sorts
-the ideas into themes and chooses the best five. The final answer describes these as
-separate options. With `--no-shortlist` nothing is chosen and the final answer covers every
-idea, theme by theme. A brainstorm does not use negative mode, so it cannot be combined
-with `--negative-prompt`.
+`--brainstorm` collects many ideas instead of converging on one answer. The chairman
+splits the question into directions, and the members look in different ones. They add
+ideas in each round (1 to 5, two by default), and after each round the chairman merges
+duplicates and sorts the ideas into themes. A round that adds almost nothing new is the
+last one. Then the chairman chooses the best five, and the final answer describes these as
+separate options. With `--no-shortlist` nothing is chosen and the final answer covers
+every idea, theme by theme. A brainstorm does not use negative mode, so it cannot be
+combined with `--negative-prompt`.
 
 Questions from the council appear on the terminal even when the question itself is
 piped in. Each form is shown in full first; type `answer`, `skip` or `leave`. Then, for
@@ -99,8 +101,9 @@ council retry RUN --revision REVISION
 ```
 
 A revision covers exactly the calls it names, once. Finished replies are always kept.
-Two calls are exempt: if automatic skill or reference selection is lost, the council
-continues without its result, as it does in the web app.
+Three calls are exempt: if automatic skill selection, reference selection or the
+directions of a brainstorm are lost, the council continues without the result, as it does
+in the web app.
 
 A run keeps the settings it started with. If they change in `.env`, it does not
 continue under different ones: restore them and restart the backend, or start a new
@@ -128,9 +131,10 @@ always prints the whole run, whatever the `--stage`.
 
 - Use one backend process, not several Uvicorn workers. `CONSULTATION_POOL_SIZE` limits
   how many CLI runs work at once, separately from web consultations.
-- If the final answer does not fit the chairman model's context or output limit, the
-  run fails with its earlier stages saved. With `--no-shortlist` only the part that does
-  not fit is replaced by its ideas as they were collected.
+- If OpenRouter writes the final answer and it does not fit the chairman model's context or
+  output limit, the run fails with its earlier stages saved. With `--no-shortlist` only the
+  part that does not fit is replaced by its ideas as they were collected. An agent's failed
+  answer pauses the run instead, like any other call.
 - Runs are independent. There are no follow-up questions, side chats or skill
   management; use the web app for those.
 - Submissions are recorded in `~/.council-receipts`, readable only by you and without

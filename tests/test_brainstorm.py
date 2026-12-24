@@ -6,19 +6,27 @@ from unittest.mock import AsyncMock, patch
 
 from test_basic_runs import FakeCouncil
 
-from backend import basic_runs, brainstorm, openrouter
+from backend import basic_runs, brainstorm, council, langgraph_flow, openrouter
 from backend.brainstorm import (
+    OTHER,
+    UNGROUPED,
     UNSEPARATED,
     add_left_out_ideas,
     arrange_ideas,
     collect_ideas,
     groom_ideas,
     parse_choice,
+    plan_directions,
+    ran_dry,
     read_ideas,
+    round_replies,
+    share_out,
     shortlist_ideas,
+    themes_of,
     write_up_ideas,
     write_up_parts,
 )
+from backend.trace import TraceCollector
 
 LEFT_OUT = "_Not covered by the write-up, so shown as collected:_"
 
@@ -33,6 +41,30 @@ class BrainstormTests(FakeCouncil):
     def setUp(self) -> None:
         super().setUp()
         self.request = self.ask("Which oven?", brainstorm_rounds=2)
+
+    async def web_run(self, rounds: int, *lost: tuple[str, str, int]) -> Any:
+        """A run as in the web app, which does not ask before it goes on without a call."""
+
+        async def ask(model: str, *args: Any, **options: Any) -> Any:
+            stage = options["trace_stage"]
+            self.calls.append((stage, model))
+            if (stage, model, self.calls.count((stage, model))) in lost:
+                if model == "test/chair":
+                    raise RuntimeError("synthetic")  # As an agent does.
+                return None
+            return {"content": self.reply(stage, model)}
+
+        context = langgraph_flow.FlowContext(
+            trace=TraceCollector(),
+            interactive_enabled=False,
+            prompt_refinement_enabled=False,
+            brainstorm_rounds=rounds,
+        )
+        with (
+            patch.object(brainstorm, "query_model", ask),
+            patch.object(council, "query_model", ask),
+        ):
+            return await langgraph_flow.run_council_graph("Which oven?", None, context)
 
     async def test_ideas_are_collected_groomed_and_shortlisted(self) -> None:
         await self.start()
@@ -56,6 +88,8 @@ class BrainstormTests(FakeCouncil):
                 ("brainstorm", "test/a"),
                 ("brainstorm", "test/b"),
                 ("brainstorm", "test/b"),
+                ("directions", "test/chair"),
+                ("grooming", "test/chair"),
                 ("grooming", "test/chair"),
                 ("shortlist", "test/chair"),
                 ("stage3", "test/chair"),
@@ -93,17 +127,31 @@ class BrainstormTests(FakeCouncil):
         )
         self.assertEqual(board["shortlist"], [2, 1])
         self.assertEqual(board["reasons"], "Dough needs no oven.")
-        prompts = [json.dumps(messages) for messages in self.requests]
-        for prompt in prompts:
-            self.assertNotIn("test/", prompt)  # Nobody learns whose idea it is.
-        self.assertNotIn("Sell dough", prompts[0] + prompts[1])
-        for prompt in prompts[2:]:
-            self.assertIn("Share an oven", prompt)
-            self.assertIn("Sell dough", prompt)
-        # Later rounds get titles. Only the chairman needs to know how an idea works.
-        self.assertNotIn("Rent idle hours", prompts[2] + prompts[3])
-        self.assertIn("8. Sell dough: Customers bake it.", prompts[4])
-        self.assertIn("separate option", prompts[-1])
+        self.assertEqual((board["rounds_groomed"], board["stopped_early"]), (2, False))
+        for request in self.requests:
+            self.assertNotIn("test/", str(request))  # Nobody learns whose idea it is.
+        prompts = [request[-1]["content"] for request in self.requests]
+        self.assertIn("Which oven?", prompts[0])
+        # Each member gets its own direction in the first round.
+        for prompt, own, other in (
+            (prompts[1], "Capacity", "Sales"),
+            (prompts[2], "Sales", "Capacity"),
+        ):
+            self.assertIn("Capacity:\n(no ideas yet)\n\nSales:\n(no ideas yet)", prompt)
+            self.assertIn(f"from these themes: {own}.", prompt)
+            self.assertNotIn(f"from these themes: {other}.", prompt)
+        # The first round is groomed before the second, which gets the titles.
+        self.assertIn("4. Sell dough: Customers bake it.", prompts[3])
+        for prompt in prompts[4:6]:
+            self.assertIn("Capacity:\n- Share an oven\n\nSales:\n- Sell dough", prompt)
+            self.assertNotIn("Rent idle hours", prompt)
+        # The chairman compares the new ideas with the titles of the earlier ones.
+        self.assertIn(
+            "Capacity:\n1. Share an oven\n\nSales:\n2. Sell dough\n\n"
+            "New ideas:\n\n3. Share an oven: Rent idle hours.\n",
+            prompts[6],
+        )
+        self.assertIn("separate option", str(self.requests[-1]))
         evidence = json.loads(self.requests[-1][-1]["content"])["evidence"]
         self.assertEqual([idea["id"] for idea in evidence["shortlist"]], [2, 1])
         self.assertEqual(evidence["reasons"], "Dough needs no oven.")
@@ -184,7 +232,7 @@ class BrainstormTests(FakeCouncil):
             [(idea["title"], idea["details"]) for idea in board["ideas"]],
             [
                 ("Ideas that could not be separated", f"brainstorm by {member}")
-                for member in ("test/a", "test/a", "test/b", "test/b")
+                for member in ("test/a", "test/b", "test/a", "test/b")
             ],
         )
         themes = {idea["theme"] for idea in board["ideas"]}
@@ -199,7 +247,7 @@ class BrainstormTests(FakeCouncil):
             [
                 f"Idea {n} (Not grouped (grooming failed)): {UNSEPARATED}: "
                 f"brainstorm by {member}"
-                for n, member in enumerate(("test/a", "test/a", "test/b", "test/b"), 1)
+                for n, member in enumerate(("test/a", "test/b", "test/a", "test/b"), 1)
             ],
         )
         self.assertEqual(set(state.stages), {"stage1", "brainstorm", "stage3"})
@@ -231,7 +279,7 @@ class BrainstormTests(FakeCouncil):
 
         async def collect(answers: list[Any], number: int) -> list[Any]:
             return await collect_ideas(
-                ["test/a", "test/b"], "Which oven?", answers, number, 3, None
+                ["test/a", "test/b"], "Which oven?", answers, {}, number, 3, None
             )
 
         with patch.object(brainstorm, "query_model", reply):
@@ -242,7 +290,6 @@ class BrainstormTests(FakeCouncil):
             answers = await collect(answers, 2)
             replies["test/a"] = None
             answers = await collect(answers, 3)
-            ungroomed = await groom_ideas("test/a", "Which oven?", answers)
         self.assertEqual(
             [entry["response"] for entry in answers],
             [
@@ -250,13 +297,25 @@ class BrainstormTests(FakeCouncil):
                 f"### Round 1\n\n{dough}",
             ],
         )
+        # Two rounds in one reply stay one reply.
+        replies["test/a"] = {"content": "### Round 1\n1. Rent\n### Round 2\n2. Sell"}
+        with patch.object(brainstorm, "query_model", reply):
+            both = await collect([], 1)
         self.assertEqual(
-            [(idea["title"], idea["details"], idea["models"]) for idea in ungroomed],
+            [round_replies(both, number) for number in (1, 2)],
+            [[("test/a", "1. Rent\n\n2. Sell")], []],
+        )
+        # A round holds the replies that were given in it, wherever they are in the text.
+        self.assertEqual(
+            [round_replies(answers, number) for number in (1, 2, 3)],
             [
-                ("Share an oven", "Rent it.", ["test/a"]),
-                ("Sell dough", "Bake at home.", ["test/b"]),
+                [("test/b", dough)],
+                [("test/a", "### 1. Share an oven\nRent it.")],
+                [],
             ],
         )
+        only = [{"model": "test/a", "response": dough, "failed": False}]
+        self.assertEqual(round_replies(only, 1), [("test/a", dough)])
 
     async def test_a_reply_in_another_form_is_copied_into_it(self) -> None:
         long = "Rent it. " * 100
@@ -265,10 +324,6 @@ class BrainstormTests(FakeCouncil):
             "test/b": "I can't help with that.",
             "test/c": f"### 1. Share an oven\n{long}",
         }
-        answers = [
-            {"model": model, "response": text, "failed": False}
-            for model, text in replies.items()
-        ]
         chairman = AsyncMock(
             side_effect=[
                 {"content": "### 1. Share an oven\n### 2. Sell dough"},
@@ -277,7 +332,9 @@ class BrainstormTests(FakeCouncil):
             ]
         )
         with patch.object(brainstorm, "query_model", chairman):
-            ideas = await groom_ideas("test/chair", "Which oven?", answers)
+            ideas = await groom_ideas(
+                "test/chair", "Which oven?", {}, [*replies.items()]
+            )
         self.assertEqual(
             [(idea["title"], idea["models"]) for idea in ideas],
             [("Sell dough", ["test/a"]), ("Share an oven", ["test/c", "test/a"])],
@@ -293,24 +350,121 @@ class BrainstormTests(FakeCouncil):
         self.assertNotIn(long.strip(), prompts[2])  # Shortened where all are listed.
 
     async def test_replies_without_ideas_end_the_run(self) -> None:
-        replies = {"brainstorm": "I can't help with that.", "grooming": "NO IDEAS"}
-        self.replace(self, "reply", lambda stage, model: replies[stage])
+        replies = {"brainstorm": "I can't help with that."}
+        self.replace(self, "reply", lambda stage, _: replies.get(stage, "NO IDEAS"))
         await self.start()
         await self.answer()
         state = basic_runs.snapshot(self.run)
         self.assertEqual(state.lifecycle.value, "failed", state)
         self.assertIn("hold no ideas", state.error)
+        # Everybody replied without an idea, so nobody is asked for a second round.
+        self.assertEqual(self.calls.count(("brainstorm", "test/a")), 1)
+        # Both replies had to be copied. There was nothing to sort after that.
+        self.assertEqual(self.calls.count(("grooming", "test/chair")), 2)
 
-    async def test_a_later_round_gets_only_the_start_of_an_off_form_reply(self) -> None:
+    async def test_rounds_end_when_hardly_anything_is_new(self) -> None:
+        self.request = self.ask("Which oven?", brainstorm_rounds=4)
+        await self.start()
+        await self.answer()  # Every round brings the same two ideas.
+        board = basic_runs.snapshot(self.run).stages["brainstorm"]
+        self.assertEqual((board["rounds_done"], board["stopped_early"]), (2, True))
+        self.assertEqual(len(board["shortlist"]), 2)
+        note = "Stopped after round 2 of 4, because it added almost nothing new."
+        self.assertIn(note, basic_runs.export(self.run))
+        # Without one of the members, a poor round says little about the next one.
+        state = await self.web_run(3, ("brainstorm", "test/b", 4))
+        board = state["metadata"]["brainstorm"]
+        self.assertEqual((board["rounds_done"], board["stopped_early"]), (3, False))
+
+    async def test_lost_directions_are_not_worth_a_question(self) -> None:
+        def lose_directions(stage: str, model: str) -> str:
+            if stage == "directions":
+                raise RuntimeError("synthetic lost reply")
+            return FakeCouncil.reply(stage, model)
+
+        self.replace(self, "reply", lose_directions)
+        await self.start()
+        await self.answer()
+        state = basic_runs.snapshot(self.run)
+        self.assertEqual(state.lifecycle.value, "complete", state)
+        self.assertEqual(state.stages["brainstorm"]["directions"], [])
+        self.assertEqual(self.calls.count(("directions", "test/chair")), 1)
+
+    async def test_a_web_run_goes_on_without_a_chairman_call(self) -> None:
+        steps = ("directions", "grooming", "shortlist")
+        state = await self.web_run(2, *((step, "test/chair", 1) for step in steps))
+        board = state["metadata"]["brainstorm"]
+        self.assertEqual((board["directions"], board["shortlist"]), ([], []))
+        # The second grooming also sorts the ideas that the first one left.
+        self.assertEqual(
+            [(idea["theme"], idea["title"]) for idea in board["ideas"]],
+            [("Capacity", "Share an oven"), ("Sales", "Sell dough")],
+        )
+        self.assertEqual(state["stage3"]["current"]["response"], "Final answer")
+        # Ideas that had to wait are new to the second round, so a third one follows.
+        self.calls.clear()
+        state = await self.web_run(3, ("grooming", "test/chair", 1))
+        self.assertEqual(state["metadata"]["brainstorm"]["rounds_done"], 3)
+
+    async def test_directions_are_a_few_different_names(self) -> None:
+        for reply, directions in (
+            (
+                '{"directions": ["**Price**:", "Price", "", "Staff"]}',
+                ["Price", "Staff"],
+            ),
+            (json.dumps({"directions": [*"ABCDEFGH"]}), [*"ABCDEF"]),
+            ('{"directions": "Price"}', []),
+            ("I can't help with that.", []),
+            ("", []),
+        ):
+            ask = AsyncMock(return_value={"content": reply})
+            with patch.object(brainstorm, "query_model", ask):
+                found = await plan_directions("test/chair", "Which oven?")
+            self.assertEqual(found, directions)
+
+    def test_members_get_different_themes_and_later_the_thin_ones(self) -> None:
+        def ideas(**members: str) -> dict[str, list[dict[str, Any]]]:
+            """Themes with one idea from each of the named members."""
+            return {
+                name.strip("_"): [{"models": [member]} for member in found]
+                for name, found in members.items()
+            }
+
+        first = ideas(_1="", _2="", _3="", _4="", _5="", _6="")
+        later = ideas(_1="aaaa", _2="abc", _3="bb", _4="", _5="a", _6="ccc")
+        for themes, members, shares in (
+            (first, "abc", ["14", "25", "36"]),
+            (first, "abcdefg", ["1", "2", "3", "4", "5", "6", "1"]),
+            # The thinner half is 4, 5 and 3.
+            (later, "abc", ["4", "5", "3"]),
+            (later, "ab", ["43", "5"]),
+            (later, "cba", ["4", "5", "3"]),
+            (later, "abcdef", ["4", "5", "3", "4", "5", "3"]),
+            ({OTHER: [], "1": [], UNGROUPED: [], "2": []}, "ab", ["1", "2"]),
+            ({}, "ab", ["", ""]),
+        ):
+            expected = {member: [*names] for member, names in zip(members, shares)}
+            self.assertEqual(share_out(themes, [*members]), expected)
+
+    def test_a_round_needs_one_new_idea_for_each_member(self) -> None:
+        # The idea that had to wait for its grooming is new.
+        board = {"ideas": [{"theme": "Sales"}, {"theme": OTHER}, {"theme": UNGROUPED}]}
+        for ideas, replies, dry in ((3, 2, True), (4, 2, False), (3, 1, False)):
+            found = ran_dry(board, [{}] * ideas, [("test/a", "")] * replies, 2)
+            self.assertEqual(found, dry)
+
+    async def test_a_later_round_gets_only_the_start_of_an_unread_reply(self) -> None:
         reply = "- Share an oven\n" + "- Sell dough\n" * 100
-        answers = [{"model": "test/a", "response": reply, "failed": False}]
+        unread = {"title": UNSEPARATED, "details": reply, "models": ["test/a"]}
         ask = AsyncMock(return_value={"content": "### 1. Bake at night"})
         with patch.object(brainstorm, "query_model", ask):
-            await collect_ideas(["test/a"], "Which oven?", answers, 2, 2, "Be brief.")
+            await collect_ideas(
+                ["test/a"], "Which oven?", [], {"Sales": [unread]}, 2, 2, "Be brief."
+            )
         system, prompt = ask.call_args.args[1]
         self.assertEqual(system, {"role": "system", "content": "Be brief."})
         start = " ".join(reply.split())[:500]
-        self.assertIn(f"\n- {start}…\n", prompt["content"])
+        self.assertIn(f"Sales:\n- {start}…\n", prompt["content"])
 
     async def test_only_chosen_ideas_are_sent_in_full(self) -> None:
         long = "How. " * 200
@@ -431,6 +585,7 @@ class BrainstormTests(FakeCouncil):
             "Here is the list.\n\n### 1. **Share**\n1. Rent it.\n### 2. Sell\nBake.",
             "## Idea 1: Share\n\n1. Rent it.\n\n## Idea 2: Sell\n\nBake.",
             "```markdown\n### **1.** Share\n1. Rent it.\n#### 2) Sell:\nBake.\n```",
+            "## Price\n\n### 1. Share\n1. Rent it.\n\n## Places\n\n### 2. Sell\nBake.",
         ):
             self.assertEqual(
                 read_ideas(text),
@@ -453,6 +608,7 @@ class BrainstormTests(FakeCouncil):
             "1. Share\nRent it.\n\n### 2. Sell\nBake.",
             "Here they are. ### 1. Share\nRent it.\n\n### 2. Sell\nBake.",
             "## 1. Capacity\n\n### 1. Share\nRent it.\n\n### 2. Sell\nBake.",
+            "## Price\n\n### 1. Share\nRent it.\n\n## Places\n\n### 1. Sell\nBake.",
             "### 1. Share\n#### 1. Find a bakery\n#### 2. Sign\n\n### 2. Sell\nBake.",
         ):
             self.assertEqual(read_ideas(text), [], text)
@@ -467,7 +623,6 @@ class BrainstormTests(FakeCouncil):
             (grooming({"X": [2], "Y": [4]}, [1, 2], [3, 1]), {"X": "C+A+B", "Y": "D"}),
             (grooming({"X": [1]}, [1, 2, 3, 4], [4, 1]), {"X": "A+B+C+D"}),
             (grooming({"X": [2], "": [1], "**X**": [3]}), {"X": "B C", "": "A D"}),
-            (grooming(dict.fromkeys("12345678", []) | {"9": [1]}), {"": "A B C D"}),
             (f"Done:\n```json\n{grooming({'X': [1, 2, 3, 4]})}\n```", {"X": "A B C D"}),
             ('{"themes": [{"name": "X", "ideas": ["one"]}]}', ungrouped),
             ('{"ideas": [1, 2]}', ungrouped),
@@ -475,7 +630,7 @@ class BrainstormTests(FakeCouncil):
             ("I can't help with that.", ungrouped),
             ("", ungrouped),
         ):
-            arranged = arrange_ideas(ideas, text)
+            arranged = arrange_ideas({}, ideas, text)
             self.assertEqual(
                 [idea["id"] for idea in arranged], [*range(1, len(arranged) + 1)]
             )
@@ -493,8 +648,39 @@ class BrainstormTests(FakeCouncil):
             {"title": UNSEPARATED, "details": text, "models": [text]}
             for text in ("- Share", "- Sell")
         ]
-        arranged = arrange_ideas(ideas, grooming({"X": [1, 2]}, [1, 2]))
+        arranged = arrange_ideas({}, ideas, grooming({"X": [1, 2]}, [1, 2]))
         self.assertEqual([idea["details"] for idea in arranged], ["- Share", "- Sell"])
+
+    def test_earlier_ideas_keep_their_titles_and_themes(self) -> None:
+        def idea(title: str, **known: Any) -> dict[str, Any]:
+            return {"title": title, "details": f"{title}!", "models": [title], **known}
+
+        def show(ideas: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+            for n, found in enumerate(ideas, start=1):
+                self.assertEqual(found["id"], n)
+            return [(found["theme"], *found["models"]) for found in ideas]
+
+        ideas = [idea("A", theme="X"), idea("B", theme="X"), idea("C", theme=OTHER)]
+        board = {"directions": ["Empty", "X"], "ideas": ideas}
+        # The chairman may not move or merge A, B and C. Another case is the same theme.
+        reply = grooming({"New": [5, 1], "x": [4, 6]}, [4, 2], [1, 2, 3])
+        ideas = arrange_ideas(themes_of(board), [*map(idea, "DEF")], reply)
+        self.assertEqual(
+            show(ideas),
+            [("X", "A"), ("X", "B", "D"), ("X", "F"), ("New", "E"), (OTHER, "C")],
+        )
+        self.assertEqual(ideas[1]["details"], "B!\n\nAlso suggested as: D")
+        # A later round adds to the same note, also what was merged in that round.
+        board["ideas"] = ideas
+        reply = grooming({"X": [8]}, [7, 6], [7, 2], [2, 9])
+        ideas = arrange_ideas(themes_of(board), [*map(idea, "GHIB")], reply)
+        self.assertEqual(show(ideas)[1], ("X", "B", "D", "H", "G"))
+        self.assertEqual(ideas[1]["details"], "B!\n\nAlso suggested as: D; H; G")
+        self.assertEqual(len(ideas), 6)
+        # Eight themes are enough, whether they have ideas or not.
+        board = {"directions": [*"12345678"]}
+        ideas = arrange_ideas(themes_of(board), [idea("A")], grooming({"9": [1]}))
+        self.assertEqual(show(ideas), [(OTHER, "A")])
 
     def test_every_idea_is_in_one_part_with_its_own_name(self) -> None:
         themes = ["Sales"] * 9 + ["Sales (part 2)"] * 2 + ["Capacity"]

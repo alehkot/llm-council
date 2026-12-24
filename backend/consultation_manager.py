@@ -53,6 +53,7 @@ class ConsultationStatus(str, Enum):
     NEGATIVE = "negative"
     STAGE2 = "stage2"
     DELIBERATION = "deliberation"
+    DIRECTIONS = "directions"
     BRAINSTORM = "brainstorm"
     GROOMING = "grooming"
     SHORTLIST = "shortlist"

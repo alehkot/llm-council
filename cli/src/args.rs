@@ -74,8 +74,8 @@ pub struct Ask {
     #[arg(long)]
     pub negative_prompt: Option<String>,
     /// Collect many ideas instead of one answer: rounds of new ideas from every
-    /// member, then the chairman grooms them and shortlists the best five. 1 to 5
-    /// rounds; 2 if you give no number.
+    /// member, which the chairman grooms, then its shortlist of the best five. 1 to
+    /// 5 rounds; 2 if you give no number. A round with almost nothing new is the last.
     #[arg(
         long,
         value_name = "ROUNDS",

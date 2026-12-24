@@ -8,6 +8,7 @@ const STAGE_LABELS = {
 	negative: "Negative Mode",
 	negative_prompt: "Negative Prompt",
 	negative_eval: "Negative Eval",
+	directions: "Directions",
 	brainstorm: "Brainstorm",
 	grooming: "Grooming",
 	shortlist: "Shortlist",
