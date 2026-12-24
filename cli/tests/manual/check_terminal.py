@@ -58,7 +58,9 @@ def case(name, data, expected):
         fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
     proc = subprocess.Popen(
-        [PROBE, expected],
+        # macOS revokes the terminal when its session leader exits. This shell
+        # outlives the probe, so the terminal can still be inspected.
+        ["/bin/sh", "-c", '"$0" "$1"; cat', PROBE, expected],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -66,40 +68,50 @@ def case(name, data, expected):
         pass_fds=(slave,),
     )
     output = b""
-    deadline = time.monotonic() + 5
+
+    def drain():
+        nonlocal output
+        if select.select([master], [], [], 0.05)[0]:
+            output += os.read(master, 65536)
+
+    deadline = time.monotonic() + 10
     try:
         while b"Backend API key (hidden): " not in output:
             assert time.monotonic() < deadline, f"{name}: prompt timeout"
-            if select.select([master], [], [], 0.1)[0]:
-                output += os.read(master, 65536)
+            drain()
         hidden = termios.tcgetattr(slave)
         assert not hidden[3] & termios.ECHO, name
-        # A piped stdin credential must never be consumed by the TTY prompt.
         proc.stdin.write(b"wrong-piped-key\n")
         proc.stdin.flush()
         os.write(master, data)
-        stdout, stderr = proc.communicate(timeout=5)
-        while select.select([master], [], [], 0.01)[0]:
-            output += os.read(master, 65536)
-        assert proc.returncode == 0, (name, proc.returncode, stderr)
-        assert stdout == b"OK\n", (name, stdout)
-        assert b"offline-test-key" not in output, name
-        assert b"wrong-piped-key" not in output, name
+        while not select.select([proc.stdout], [], [], 0)[0]:
+            assert time.monotonic() < deadline, f"{name}: no result"
+            drain()
+        # A piped stdin credential must never be consumed by the TTY prompt.
+        assert proc.stdout.readline() == b"OK\n", name
         assert termios.tcgetattr(slave) == before, (
             f"{name}: terminal flags not restored"
         )
         assert not select.select([slave], [], [], 0.01)[0], (
             f"{name}: unconsumed secret input"
         )
+        proc.stdin.close()
+        while proc.poll() is None:
+            # macOS keeps an exiting process until its terminal output is read.
+            assert time.monotonic() < deadline, f"{name}: exit timeout"
+            drain()
+        assert proc.stdout.read() == b"wrong-piped-key\n", name
+        assert b"offline-test-key" not in output, name
+        assert b"wrong-piped-key" not in output, name
         print(
             f"PASS {name}: TTY bypasses stdin; no key echo; exact terminal flags restored"
         )
     finally:
+        os.close(master)
+        os.close(slave)
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-        os.close(master)
-        os.close(slave)
 
 
 for name, data, expected in [
