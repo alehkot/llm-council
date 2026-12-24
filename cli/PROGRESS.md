@@ -1,11 +1,11 @@
 # Brainstorm mode — 2026-12-24
 
 `council ask --brainstorm[=ROUNDS]` collects ideas in rounds, lets the chairman merge
-duplicates and choose the best five, and prints these as separate options.
-`--no-shortlist` prints every idea instead. `show --stage ideas` prints the groomed ideas
-and the chairman's shortlist with its reasons. The workflow is shared with the web app
-(`backend/brainstorm.py`); a CLI run replays its saved replies as before, so a lost call is
-still sent again only with consent.
+duplicates, find themes and choose the best five, and prints these as separate options.
+`--no-shortlist` prints every idea instead, theme by theme. `show --stage ideas` prints
+the ideas by theme and the chairman's shortlist with its reasons. The workflow is shared
+with the web app (`backend/brainstorm.py`); a CLI run replays its saved replies as before,
+so a lost call is still sent again only with consent.
 
 Checked with fake models only: no live consultation has used this mode yet.
 

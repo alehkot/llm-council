@@ -15,8 +15,9 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 5.  **Stage 3: Synthesis**: A Chairman model synthesizes the final answer using all prior context.
 
 **Brainstorm mode** (`brainstorm_rounds` 1-5 on a question; 0 is the workflow above) diverges
-instead. Rounds of ideas, then grooming and a shortlist by the Chairman, replace steps 1-4, and
-step 5 writes up the shortlist as separate options. `skip_shortlist` returns every idea.
+instead. Rounds of ideas, then grooming (duplicates and themes) and a shortlist by the Chairman,
+replace steps 1-4, and step 5 writes up the shortlist as separate options. `skip_shortlist`
+returns every idea, written up one theme at a time.
 
 ## 2. Technology Stack
 

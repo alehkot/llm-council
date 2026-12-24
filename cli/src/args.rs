@@ -87,7 +87,7 @@ pub struct Ask {
     )]
     pub brainstorm: Option<u8>,
     /// Return every idea of a brainstorm instead of the chairman's best five.
-    #[arg(long, requires = "brainstorm")]
+    #[arg(long, requires = "brainstorm", conflicts_with = "negative_prompt")]
     pub no_shortlist: bool,
     /// Installed skill to use (see 'council skills'); repeat for several.
     #[arg(long = "skill")]

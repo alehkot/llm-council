@@ -50,9 +50,9 @@ establish a durable `waiting_input` checkpoint.
   `/api/basic-runs` routes accept this request.
 - `brainstorm_rounds` (2026-12-24) is an integer from 0 to 5. The default 0 is the usual
   council and is left out of the materialized request, so requests saved before this field
-  existed still compare equal. `/api/basic-runs` accepts it, returns the ideas and the
-  chairman's shortlist as `stages.brainstorm`, and refuses it together with a negative
-  prompt.
+  existed still compare equal. `/api/basic-runs` accepts it, returns the ideas, each with
+  its theme, and the chairman's shortlist as `stages.brainstorm`, and refuses it together
+  with a negative prompt.
 - `skip_shortlist` (2026-12-24) makes a brainstorm return every idea. It is also left out
   when false, and `/api/basic-runs` refuses it without a brainstorm.
 - `RunReceipt` identifies the UUID run separately from its conversation. A queued

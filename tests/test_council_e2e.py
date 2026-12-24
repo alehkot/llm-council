@@ -175,14 +175,24 @@ class CouncilE2ETests(unittest.TestCase):
             )
         elif stage == "deliberation":
             content = f"REVISED {model}: compare total rental cost and track peak demand before buying."
-        elif stage in ("brainstorm", "grooming"):
+        elif stage == "brainstorm":
             content = (
                 "### 1. Share an oven\nRent idle hours.\n### 2. Sell dough\nNo oven."
+            )
+        elif stage == "grooming":  # Every reply listed the same two ideas.
+            content = json.dumps(
+                {
+                    "themes": [
+                        {"name": "Capacity", "ideas": [1]},
+                        {"name": "Sales", "ideas": [2]},
+                    ],
+                    "duplicates": [[*range(1, 20, 2)], [*range(2, 20, 2)]],
+                }
             )
         elif stage == "shortlist":
             content = "SHORTLIST:\n1. Idea 2\n2. Idea 1"
         elif stage == "stage3":
-            self.assertIn("Sell dough", str(messages))
+            self.assertRegex(str(messages), "Share an oven|Sell dough")
             content = FINAL
         else:
             raise AssertionError(f"Unexpected model call: {stage}")
@@ -407,12 +417,13 @@ class CouncilE2ETests(unittest.TestCase):
         self.assertEqual([board["rounds_done"] for board in rounds], [1, 2])
         calls = Counter(call[0] for call in self.calls)
         self.assertEqual((calls["brainstorm"], calls["shortlist"]), (6, 1))
+        self.assertEqual(calls["stage3"], 3)  # One for the shortlist, one per theme.
         # The write-up does not name the ideas. Without a shortlist they are added.
         answers = [
             message["stage3"]["current"]["response"] for message in messages[1::2]
         ]
         self.assertEqual(answers[0], FINAL)
-        for title in ("### 1. Share an oven", "### 2. Sell dough"):
+        for title in ("## Capacity", "### 1. Share an oven", "### 2. Sell dough"):
             self.assertIn(title, answers[1])
         for index, expected in enumerate(("1. Sell dough (idea 2)", "_Skipped, so")):
             report = self.client.get(
@@ -459,33 +470,62 @@ class CouncilE2ETests(unittest.TestCase):
             )
             self.assertEqual(refused.status_code, 400, refused.text)
 
-            # The backend stopped in the second round, in the chairman's choice, and in
-            # the grooming before a skipped shortlist.
+            # The backend stopped in the second round, in the chairman's choice, and,
+            # with a skipped shortlist, in the grooming and after half of the write-up.
             groomed = {"rounds": 2, "rounds_done": 2, "ideas": board["ideas"]}
-            for status, saved_board, repeated, finished in (
+            every_idea = groomed | {"skip_shortlist": True}
+            spy = patch.object(
+                storage,
+                "update_assistant_message",
+                wraps=storage.update_assistant_message,
+            )
+            update = spy.start()
+            self.addCleanup(spy.stop)
+            for status, saved_board, parts, repeated, finished in (
                 (
                     "brainstorm",
                     {"rounds": 2, "rounds_done": 1},
-                    {"brainstorm": 2, "grooming": 1, "shortlist": 1},
+                    {},
+                    {"brainstorm": 2, "grooming": 1, "shortlist": 1, "stage3": 1},
                     board,
                 ),
-                ("shortlist", groomed, {"shortlist": 1}, board),
+                ("shortlist", groomed, {}, {"shortlist": 1, "stage3": 1}, board),
                 (
                     "grooming",
                     {"rounds": 2, "rounds_done": 2, "skip_shortlist": True},
-                    {"grooming": 1},
-                    groomed | {"skip_shortlist": True},
+                    {},
+                    {"grooming": 1, "stage3": 2},
+                    every_idea,
+                ),
+                (
+                    "stage3",
+                    every_idea,
+                    {"Capacity": "Written before."},
+                    {"stage3": 1},
+                    every_idea,
                 ),
             ):
                 message["stage3"] = None
                 message["metadata"]["status"] = status
                 message["metadata"]["brainstorm"] = saved_board
+                message["metadata"]["resume"]["write_up"] = parts
                 storage.save_conversation(conversation)
                 manager = object.__new__(consultation_manager.ConsultationManager)
                 manager._initialized = False
                 manager.__init__()
                 manager.restore_incomplete_consultations()
                 manager._executor.shutdown(wait=True)
-                self.assertEqual(stages(), {**repeated, "stage3": 1})
+                self.assertEqual(stages(), repeated)
                 saved = self.client.get(url).json()["messages"][-1]
                 self.assertEqual(saved["metadata"]["brainstorm"], finished)
+                self.assertFalse(saved["metadata"]["resume"].get("write_up"))
+            # Each part was saved when it was written. The last run started with one.
+            updates = [call.args[2].get("metadata") or {} for call in update.mock_calls]
+            parts = [(data.get("resume") or {}).get("write_up") for data in updates]
+            self.assertEqual(
+                [*map(list, filter(None, parts))],
+                [["Capacity"], ["Capacity", "Sales"]] * 2,
+            )
+            answer = saved["stage3"]["current"]["response"]
+            self.assertTrue(answer.startswith("## Capacity\n\nWritten before."), answer)
+            self.assertIn(f"## Sales\n\n{FINAL}", answer)

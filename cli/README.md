@@ -48,10 +48,11 @@ The editor is `$VISUAL`, `$EDITOR` or `vi`. `--negative-prompt` names concerns f
 critique stage and needs negative mode on the backend.
 
 `--brainstorm` collects many ideas instead of converging on one answer. Every member adds
-ideas in each round (1 to 5, two by default), then the chairman merges duplicates and
-chooses the best five. The final answer describes these as separate options. With
-`--no-shortlist` nothing is chosen and the final answer covers every idea. A brainstorm
-does not use negative mode, so it cannot be combined with `--negative-prompt`.
+ideas in each round (1 to 5, two by default), then the chairman merges duplicates, sorts
+the ideas into themes and chooses the best five. The final answer describes these as
+separate options. With `--no-shortlist` nothing is chosen and the final answer covers every
+idea, theme by theme. A brainstorm does not use negative mode, so it cannot be combined
+with `--negative-prompt`.
 
 Questions from the council appear on the terminal even when the question itself is
 piped in. Each form is shown in full first; type `answer`, `skip` or `leave`. Then, for
@@ -128,7 +129,8 @@ always prints the whole run, whatever the `--stage`.
 - Use one backend process, not several Uvicorn workers. `CONSULTATION_POOL_SIZE` limits
   how many CLI runs work at once, separately from web consultations.
 - If the final answer does not fit the chairman model's context or output limit, the
-  run fails with its earlier stages saved.
+  run fails with its earlier stages saved. With `--no-shortlist` only the part that does
+  not fit is replaced by its ideas as they were collected.
 - Runs are independent. There are no follow-up questions, side chats or skill
   management; use the web app for those.
 - Submissions are recorded in `~/.council-receipts`, readable only by you and without

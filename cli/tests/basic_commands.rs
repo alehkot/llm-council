@@ -274,7 +274,8 @@ async fn real_backend_commands_complete_and_reopen_without_keychain_or_providers
     let shown = commands::stage_text(&state, Stage::All);
     assert!(!shown.contains("did not run"), "{shown}");
     for expected in [
-        "# Ideas by member\n\n## test/a\n\n1. Share an oven",
+        "# Ideas by member\n\n## test/a\n\n### 1. Share an oven",
+        "# Ideas\n\n## Capacity\n\n### 1. Share an oven",
         "# Shortlist\n\n1. Sell dough (idea 2)",
         "# Final answer\n\nFinal answer",
     ] {

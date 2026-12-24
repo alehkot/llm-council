@@ -16,7 +16,9 @@ function runningText(stage, board) {
 		const round = Math.min(board.rounds_done + 1, board.rounds);
 		return `Brainstorm round ${round} of ${board.rounds}: collecting ideas…`;
 	}
-	if (stage === "grooming") return "Grooming: merging duplicate ideas…";
+	if (stage === "grooming") {
+		return "Grooming: merging duplicates and finding themes…";
+	}
 	return "Shortlist: the chairman is choosing…";
 }
 
@@ -24,6 +26,10 @@ function runningText(stage, board) {
 export default function BrainstormStage({ board, runningStage, progress }) {
 	const ideas = board.ideas || [];
 	const titles = new Map(ideas.map((idea) => [idea.id, idea.title]));
+	const themes = new Map();
+	for (const idea of ideas) {
+		themes.set(idea.theme, [...(themes.get(idea.theme) || []), idea]);
+	}
 
 	return (
 		<>
@@ -33,32 +39,39 @@ export default function BrainstormStage({ board, runningStage, progress }) {
 						<CardTitle className="text-base">Groomed Ideas</CardTitle>
 						{ideas.length > 1 && (
 							<CardDescription>
-								{ideas.length} ideas after merging duplicates, in no order of
-								merit.
+								{ideas.length} ideas, in no order of merit.
 								{board.skip_shortlist &&
 									" The shortlist is off, so every idea is an option."}
 							</CardDescription>
 						)}
 					</CardHeader>
-					<CardContent>
-						<ul className="space-y-3">
-							{ideas.map((idea) => (
-								<li
-									key={idea.id}
-									className="rounded-lg border border-border/60 bg-card p-4"
-								>
-									<p className="text-sm font-semibold break-words">
-										{idea.id}. {idea.title}
-									</p>
-									<Markdown className="mt-1 text-sm">{idea.details}</Markdown>
-									{idea.models.length > 0 && (
-										<p className="mt-2 text-xs text-muted-foreground">
-											Suggested by {idea.models.map(formatModelName).join(", ")}
-										</p>
-									)}
-								</li>
-							))}
-						</ul>
+					<CardContent className="space-y-6">
+						{[...themes].map(([theme, themeIdeas]) => (
+							<section key={theme}>
+								<h4 className="mb-3 text-xs font-bold uppercase tracking-widest text-muted-foreground break-words">
+									{theme}
+								</h4>
+								<ul className="space-y-3">
+									{themeIdeas.map((idea) => (
+										<li
+											key={idea.id}
+											className="rounded-lg border border-border/60 bg-card p-4"
+										>
+											<p className="text-sm font-semibold break-words">
+												{idea.id}. {idea.title}
+											</p>
+											<Markdown className="mt-1 text-sm">
+												{idea.details}
+											</Markdown>
+											<p className="mt-2 text-xs text-muted-foreground">
+												Suggested by{" "}
+												{idea.models.map(formatModelName).join(", ")}
+											</p>
+										</li>
+									))}
+								</ul>
+							</section>
+						))}
 					</CardContent>
 				</Card>
 			)}

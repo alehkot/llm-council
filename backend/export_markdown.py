@@ -419,8 +419,12 @@ def build_export_filename(title: Optional[str], request_number: Optional[int]) -
 def _append_brainstorm_sections(lines: List[str], board: Dict[str, Any]) -> None:
     ideas = board.get("ideas") or []
     lines.extend(["## Groomed Ideas", ""])
+    theme = None
     for idea in ideas:
-        lines.extend([f"### {idea['id']}. {idea['title']}", ""])
+        if idea["theme"] != theme:
+            theme = idea["theme"]
+            lines.extend([f"### {theme}", ""])
+        lines.extend([f"#### {idea['id']}. {idea['title']}", ""])
         if idea["details"]:
             lines.extend([idea["details"], ""])
         if idea["models"]:

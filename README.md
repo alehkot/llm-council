@@ -59,25 +59,36 @@ The flow above converges on one answer. When you want options instead, set **Mod
 your question to a brainstorm of 1 to 5 rounds, or use `council ask --brainstorm` in the
 [CLI](cli/README.md). The council then works like this:
 
-1. **Rounds of ideas.** Every model lists ideas. In later rounds it sees all ideas so
-   far, without model names, and adds new ones. Nobody judges yet.
-2. **Grooming.** The chairman merges duplicates and keeps every distinct idea.
+1. **Rounds of ideas.** Every model writes its ideas in the same short form: a title and
+   one to three sentences. In later rounds it sees the titles of all ideas so far, without
+   model names, and adds new ones. Nobody judges yet.
+2. **Grooming.** The chairman finds duplicates and sorts the ideas into at most eight
+   themes. It answers only with theme names and idea numbers, and the backend does the
+   merging, so no idea is reworded or lost. A merged idea names the other titles it was
+   suggested under, and ideas without a theme are listed as "Other ideas".
 3. **Shortlist.** The chairman chooses the best five without knowing whose ideas they are.
 4. **Write-up.** The chairman describes each shortlisted idea as a separate option, with
    its risks and a cheap first step, instead of merging them into one recommendation.
 
 You can switch the shortlist off with the checkbox below **Mode** or with `--no-shortlist`.
-The write-up then covers every idea, without choosing or ranking. If it misses one, that
-idea is added at the end as it was groomed.
+The write-up then covers every idea, without choosing or ranking. It is made one theme at a
+time, with at most eight ideas in one model call, so a long list does not have to fit into
+one reply. An idea that the write-up misses, or whose part fails, is added as it was
+collected.
 
-If grooming gives no usable list, the members' own lists are used as they are. The
-write-up then chooses the ideas itself or, with the shortlist off, is followed by those
-lists in full.
+If a model ignores the short form, later rounds see only the start of its reply, and the
+chairman copies its ideas into the form before grooming. If the chairman's grooming cannot
+be read, all ideas are kept without themes, duplicates included. If its shortlist cannot be
+read, the write-up chooses from short versions of all ideas. In the CLI, a call that fails
+pauses the run until you agree to send it again.
 
-This takes about `models × rounds + 3` model calls: 9 for three models and two rounds, and
-one fewer without the shortlist. Prompt refinement, the response-style question and skills
-work as usual. Negative Mode, peer ranking, deliberation and the synthesis modes are not
-used.
+This takes about `models × rounds + 3` model calls: 9 for three models and two rounds.
+Without the shortlist it takes `models × rounds + 1`, plus one for each theme and for each
+further eight ideas in a long theme. Each reply that has to be copied into the short form
+takes one more. `CHAIRMAN_MODEL` does the grooming and the shortlist;
+the write-up uses `SYNTHESIS_BACKEND`, like any final answer. Prompt refinement, the
+response-style question and skills work as usual. Negative Mode, peer ranking, deliberation
+and the synthesis modes are not used.
 
 ## Features
 

@@ -24,6 +24,7 @@ from backend import (
     acp_client,
     agent_synthesis,
     basic_runs,
+    brainstorm,
     config,
     council,
     langgraph_flow,
@@ -105,6 +106,7 @@ class FakeCouncil(unittest.IsolatedAsyncioTestCase):
             for module in (
                 config,
                 council,
+                brainstorm,
                 langgraph_flow,
                 model_client,
                 openrouter,
@@ -202,11 +204,19 @@ class FakeCouncil(unittest.IsolatedAsyncioTestCase):
         if stage == "stage2":
             return "Reasons\nFINAL RANKING:\n1. Response A\n2. Response B"
         if stage == "brainstorm":
-            return "1. Share an oven" if model == "test/a" else "1. Sell dough"
-        if stage == "grooming":
             return (
-                "### 1. Share an oven\nRent idle hours.\nFrom: Response A\n\n"
-                "### 2. Sell dough\nCustomers bake it.\nFrom: Response A, Response B"
+                "### 1. Share an oven\nRent idle hours.\n\n"
+                "### 2. Sell dough\nCustomers bake it."
+            )
+        if stage == "grooming":  # Every reply listed the same two ideas.
+            return json.dumps(
+                {
+                    "themes": [
+                        {"name": "Capacity", "ideas": [1]},
+                        {"name": "Sales", "ideas": [2]},
+                    ],
+                    "duplicates": [[1, 3, 5, 7], [2, 4, 6, 8]],
+                }
             )
         if stage == "shortlist":
             return "Dough needs no oven.\n\nSHORTLIST:\n1. Idea 2\n2. Idea 1"

@@ -306,8 +306,13 @@ fn ideas_text(ideas: &[Value], board: &Value, missing: &str) -> String {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let list = |key: &str| board[key].as_array().cloned().unwrap_or_default();
     let mut parts = vec!["# Ideas".to_owned()];
+    let mut theme = &Value::Null;
     for idea in ideas {
-        parts.push(format!("## {}. {}", idea["id"], text(&idea["title"])));
+        if idea["theme"] != *theme {
+            theme = &idea["theme"];
+            parts.push(format!("## {}", text(theme)));
+        }
+        parts.push(format!("### {}. {}", idea["id"], text(&idea["title"])));
         parts.push(text(&idea["details"]));
     }
     parts.push("# Shortlist".to_owned());
@@ -707,10 +712,11 @@ mod tests {
                 "stage1": [{"model": "test/a", "response": "1. Share"}],
                 "brainstorm": {
                     "ideas": [
-                        {"id": 1, "title": "Share", "details": "Rent it.", "models": []},
-                        {"id": 2, "title": "Sell", "details": "", "models": []}
+                        {"id": 1, "theme": "Ovens", "title": "Share", "details": "Rent it."},
+                        {"id": 2, "theme": "Ovens", "title": "Lease", "details": ""},
+                        {"id": 3, "theme": "Dough", "title": "Sell", "details": ""}
                     ],
-                    "shortlist": [2],
+                    "shortlist": [3],
                     "reasons": "Sell pays."
                 },
                 "stage3": {"response": "Options"}
@@ -719,8 +725,9 @@ mod tests {
         assert_eq!(
             stage_text(&run, Stage::All),
             "# Ideas by member\n\n## test/a\n\n1. Share\n\n\
-             # Ideas\n\n## 1. Share\n\nRent it.\n\n## 2. Sell\n\n\
-             # Shortlist\n\n1. Sell (idea 2)\n\nSell pays.\n\n\
+             # Ideas\n\n## Ovens\n\n### 1. Share\n\nRent it.\n\n### 2. Lease\n\n\
+             ## Dough\n\n### 3. Sell\n\n\
+             # Shortlist\n\n1. Sell (idea 3)\n\nSell pays.\n\n\
              # Final answer\n\nOptions"
         );
         let skipped = json!({"ideas": [], "skip_shortlist": true});

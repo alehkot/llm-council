@@ -47,6 +47,13 @@ fn rejects_ambiguous_input_missing_run_and_unknown_stage() {
         vec!["ask", "text", "--brainstorm=6"],
         vec!["ask", "text", "--brainstorm", "--negative-prompt", "Costs"],
         vec!["ask", "text", "--no-shortlist"],
+        vec![
+            "ask",
+            "text",
+            "--no-shortlist",
+            "--negative-prompt",
+            "Costs",
+        ],
     ] {
         assert!(Cli::try_parse_from(std::iter::once("council").chain(args)).is_err());
     }

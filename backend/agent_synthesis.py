@@ -44,19 +44,22 @@ The calling application saves that message to result.md.
 
 BRAINSTORM_TASKS = {
     "shortlist": """The shortlist evidence holds the chosen ideas, best first, and the reasons evidence says
-why they were chosen. If the shortlist is empty, choose up to five of the other ideas
-yourself. Write up each chosen idea as a separate option: what it is and how it would work
-for this question, why it is promising, its main risks and unknowns, and a cheap first
-step that would show whether it works.
+why they were chosen. If the shortlist is empty, take the ideas that the reasons evidence
+chooses, or else choose up to five of the other ideas yourself. Write up each chosen idea
+as a separate option: what it is and how it would work for this question, why it is
+promising, its main risks and unknowns, and a cheap first step that would show whether it
+works.
 If any of the other ideas deserve a second look, name one or two and say why.
 End with which option to try first under which circumstances. Refer to ideas by title,
 because the reader does not know their numbers.""",
-    "all_ideas": """The user wants to see every idea, so there is no shortlist. Write up each idea in the
-evidence as a separate option, in the given order. Do not leave out, merge, rank or
-recommend any.
-Begin each option with its number and exact title as a heading, like "### 7. Title". Then
-say in one short paragraph what it is and how it would work for this question, why it is
-promising, its main risk, and a cheap first step that would show whether it works.""",
+    "all_ideas": """The user wants to see every idea, so there is no shortlist. The evidence holds the ideas
+of one theme; the other themes are written up separately and joined to your text. Write
+up each idea in the evidence as a separate option, in the given order. Do not leave out,
+merge, rank or recommend any, and do not add an introduction or a conclusion.
+Begin each option with its number from the evidence and its exact title as a heading, like
+"### 7. Title". Then say in one short paragraph what it is and how it would work for this
+question, why it is promising, its main risk, and a cheap first step that would show
+whether it works.""",
 }
 
 INSTRUCTIONS = """# Council synthesis workspace

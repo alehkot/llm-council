@@ -24,7 +24,13 @@ from typing import (
 from langgraph.graph import END, START, StateGraph
 
 from . import skills, storage
-from .brainstorm import collect_ideas, groom_ideas, shortlist_ideas, write_up_ideas
+from .brainstorm import (
+    collect_ideas,
+    groom_ideas,
+    shortlist_ideas,
+    write_up_ideas,
+    write_up_parts,
+)
 from .config import (
     CHAIRMAN_MODEL,
     COUNCIL_MODELS,
@@ -1428,6 +1434,10 @@ def build_council_graph(context: FlowContext):
             )
             if context.is_cancelled():
                 return _cancel_state()
+            if not ideas:
+                return {
+                    "error": "The council's replies hold no ideas. Ask the question again."
+                }
             await save(ideas=ideas)
         if "shortlist" not in board and not context.skip_shortlist:
             result = await step(
@@ -1772,7 +1782,10 @@ def build_council_graph(context: FlowContext):
         await context.set_status("stage3")
         context.trace.begin_stage("stage3", label="Stage 3")
         await context.emit_event({"type": "stage3_start"})
-        await context.init_stage_progress("stage3", [SYNTHESIS_MODEL])
+        steps = [SYNTHESIS_MODEL]
+        if context.brainstorm_rounds and context.skip_shortlist:
+            steps = [*write_up_parts(state["metadata"]["brainstorm"]["ideas"])]
+        await context.init_stage_progress("stage3", steps)
 
         using_deliberation_revisions = bool(
             ((state.get("metadata") or {}).get("deliberation") or {}).get("results")
@@ -1807,6 +1820,8 @@ def build_council_graph(context: FlowContext):
                     state["metadata"]["brainstorm"],
                     _skills_stage3_block(context),
                     prompt_modifier,
+                    context.resume_metadata.get("write_up") or {},
+                    lambda parts: context.persist_resume({"write_up": parts}),
                     trace=context.trace,
                     progress=context.progress_callback("stage3"),
                 )
@@ -1838,6 +1853,8 @@ def build_council_graph(context: FlowContext):
         stage3_metadata: Dict[str, Any] = {}
         if effective_mode:
             stage3_metadata["synthesis_mode"] = effective_mode
+        if context.resume_metadata.pop("write_up", None):  # The answer holds the parts.
+            stage3_metadata["resume"] = dict(context.resume_metadata)
         merged_metadata = {
             **(state.get("metadata") or {}),
             **stage3_metadata,

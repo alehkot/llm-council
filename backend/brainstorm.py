@@ -1,8 +1,12 @@
 """Brainstorm mode: members add ideas in rounds, then the chairman grooms and shortlists.
 
 The usual council converges on one answer. Here nobody judges while ideas are collected,
-grooming merges only duplicates, and the chairman chooses without knowing whose ideas they
-are. The shortlist can be skipped, and then every idea is returned.
+grooming only finds duplicates and themes, and the chairman chooses without knowing whose
+ideas they are. The shortlist can be skipped, and then every idea is returned.
+
+Members write ideas in one short form, so code can keep them as records and prompts stay
+short: later rounds see titles, the chairman grooms and chooses from one short line for
+each idea, and a write-up of every idea is made one theme at a time.
 Prompts are built from saved replies in a fixed order and unreadable replies have a
 fallback, because a CLI run replays all of this (see run_ledger).
 """
@@ -10,20 +14,30 @@ fallback, because a CLI run replays all of this (see run_ledger).
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
+from itertools import groupby
 from typing import Any
 
+from pydantic import BaseModel, ValidationError
+
 from .agent_synthesis import evidence_messages
-from .config import SYNTHESIS_AGENT_TIMEOUT_SECONDS
+from .config import SYNTHESIS_AGENT_TIMEOUT_SECONDS, SYNTHESIS_MODEL
 from .council import (
     ProgressCallback,
     _gather_model_calls,
-    build_label_mapping,
+    extract_json_object,
     run_synthesis,
 )
 from .model_client import query_model
 from .trace import TraceCollector
 
 SHORTLIST_SIZE = 5
+THEME_LIMIT = 8
+PART_SIZE = 8  # Ideas in one call of a write-up that covers them all.
+UNSEPARATED = "Ideas that could not be separated"
+
+IDEA_FORM = """### 1. Title that says what the idea is
+One to three sentences on what it is and how it would work."""
 
 
 async def _ask(
@@ -69,14 +83,57 @@ async def _ask_chairman(
     return text
 
 
-def _pool(answers: list[dict[str, Any]]) -> tuple[str, dict[str, str]]:
-    """Everyone's ideas without model names, and whose label is whose."""
-    usable = [answer for answer in answers if not answer["failed"]]
-    labels, label_to_model = build_label_mapping(usable)
-    text = "\n\n".join(
-        f"{label}:\n{answer['response']}" for label, answer in zip(labels, usable)
-    )
-    return text, label_to_model
+def _replies(answers: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Each member's reply in each round, in a fixed order."""
+    return [
+        (answer["model"], reply.strip())
+        for answer in answers
+        if not answer["failed"]
+        for reply in re.split(r"^### Round \d+$", answer["response"], flags=re.M)
+        if reply.strip()
+    ]
+
+
+def _clean(title: str) -> str:
+    # A "#" at the end can belong to the title, as in "C#".
+    return " ".join(title.replace("**", "").split()).lstrip(" *_#:").rstrip(" *_:")
+
+
+def read_ideas(text: str) -> list[dict[str, Any]]:
+    """The ideas in a reply that keeps to IDEA_FORM. Any other reply gives none."""
+    form = r"^#{1,6}[ *_]*(?:Idea\s+)?(\d+)[.):]\s*(\S.*)$"
+    titles = list(re.finditer(form, text, re.M | re.I))
+    # Numbers that do not count up from 1, or a list above the first title, mean that
+    # some ideas are in another form. Reading only the others would lose them.
+    intro = text[: titles[0].start()] if titles else ""
+    if [int(title[1]) for title in titles] != [*range(1, len(titles) + 1)] or re.search(
+        r"^\s*(?:[-*+•–]\s|\*\*[^*\s]|\d+[.)])", intro, re.M
+    ):
+        return []
+    ends = [title.start() for title in titles[1:]] + [len(text)]
+    ideas = []
+    for title, end in zip(titles, ends):
+        details = text[title.end() : end].strip()
+        if details.count("```") % 2:  # The end of a fence around the whole list.
+            details = details.replace("```", "").strip()
+        ideas.append({"title": _clean(title[2]), "details": details})
+    return ideas
+
+
+def _brief(text: str) -> str:
+    """One short line, for prompts that list everything there is."""
+    line = " ".join(text.split())
+    return line if len(line) <= 500 else line[:500] + "…"
+
+
+def _all_in_brief(ideas: list[dict[str, Any]]) -> list[str]:
+    """Groomed ideas for a prompt in which a model has to choose from all of them."""
+    return [
+        _brief(
+            f"Idea {idea['id']} ({idea['theme']}): {idea['title']}: {idea['details']}"
+        )
+        for idea in ideas
+    ]
 
 
 async def collect_ideas(
@@ -90,13 +147,18 @@ async def collect_ideas(
     progress: ProgressCallback = None,
 ) -> list[dict[str, Any]]:
     """Run one round. Each member's new ideas are added to its earlier answer."""
-    pool, _ = _pool(answers)
-    if pool:
-        task = f"""Ideas from every member so far:
+    known = [
+        _brief(idea["title"])
+        for _, reply in _replies(answers)
+        for idea in read_ideas(reply) or [{"title": reply}]
+    ]
+    if known:
+        titles = "\n".join(f"- {title}" for title in known)
+        task = f"""The titles of all ideas so far:
 
-{pool}
+{titles}
 
-Add at least 5 ideas that are not listed above. Take directions nobody has tried, combine or extend ideas from different members into something new, or drop an assumption that most of them share. Do not repeat or reword a listed idea."""
+Add at least 5 ideas that are not listed above. Take directions nobody has tried, combine or extend listed ideas into something new, or drop an assumption that most of them share. Do not repeat or reword a listed idea."""
     else:
         task = "Give at least 8 ideas that take different approaches, not variations of one approach. Include a few bold or unusual ones, even if you doubt them."
     prompt = f"""You are one of several members of a brainstorm. This is round {number} of {rounds}.
@@ -105,7 +167,9 @@ Question: {question}
 
 {task}
 
-Quantity and variety matter now. Judging comes later, so do not rank, compare or recommend ideas, and do not settle on one answer. For each idea, give a short title and one to three sentences on what it is and how it would work. Return only the list of new ideas."""
+Quantity and variety matter now. Judging comes later, so do not rank, compare or recommend ideas, and do not settle on one answer. Write each new idea in exactly this form, numbered from 1, and write nothing else:
+
+{IDEA_FORM}"""
     messages = [{"role": "user", "content": prompt}]
     if system_prompt:
         messages.insert(0, {"role": "system", "content": system_prompt})
@@ -137,70 +201,113 @@ async def groom_ideas(
     trace: TraceCollector | None = None,
     progress: ProgressCallback = None,
 ) -> list[dict[str, Any]]:
-    """Let the chairman merge duplicates. Without its reply the ideas stay as they are."""
-    pool, label_to_model = _pool(answers)
+    """Let the chairman find duplicates and themes. It only sees and names numbers."""
+    ideas = []
+    for member, reply in _replies(answers):
+        found = read_ideas(reply) or await _extract(model, question, reply, trace)
+        ideas += [{**idea, "models": [member]} for idea in found]
+    if not ideas:
+        return []
+    # ponytail: one call compares all ideas, at most 500 characters each. Compare them in
+    # batches if brainstorms grow to hundreds of ideas.
+    listed = "\n".join(
+        f"{n}. " + _brief(f"{idea['title']}: {idea['details']}")
+        for n, idea in enumerate(ideas, start=1)
+    )
     prompt = f"""Several members brainstormed on this question:
 
 {question}
 
 Their ideas:
 
-{pool}
+{listed}
 
-Groom these ideas into one clean list of separate options.
-- Merge ideas only when they are the same idea in different words. Keep ideas apart when their approach differs, even if they share a theme.
-- Keep every distinct idea, including the unusual ones. Leave out only text that is not an idea for this question. Do not add ideas of your own.
-- Make each idea clear on its own: what it is and how it would work.
-- Put related ideas next to each other, but do not rank, judge or recommend any.
+Sort these ideas. Refer to them only by number, and do not judge them.
+- themes: put every number into exactly one theme. Group ideas that take a similar approach. Use as few themes as fit, at most {THEME_LIMIT}, and give each a short name in the language of the question.
+- duplicates: list numbers together only when they are the same idea in different words, the clearest version first. Ideas that share a theme or a goal but take a different approach are not duplicates.
 
-Write every idea exactly in this form, and write nothing else:
+Reply with only this JSON:
 
-### 1. Short title
-One to three sentences.
-From: Response A, Response C"""
-    text = await _ask_chairman(model, prompt, "grooming", trace, progress)
-    ideas = parse_ideas(text, label_to_model)
-    if len(ideas) > 1:
-        return ideas
-    # A failed call, a refusal or an unclear list must not cost the members' ideas. Their
-    # styles differ too much to split them, so the whole text stands in for one idea.
-    title = "All ideas (grooming failed)"
-    return [{"id": 1, "title": title, "details": pool, "models": []}]
-
-
-def parse_ideas(text: str, label_to_model: dict[str, str]) -> list[dict[str, Any]]:
-    """Read a groomed list. A reply that is not clearly one gives no ideas."""
-    headed = re.search(r"^#", text, re.M)
-    mark = r"#{1,6}[\W_]*?" if headed else ""
-    titles = list(
-        re.finditer(rf"^{mark}(\**)(?:Idea\s+)?(\d+)[.):]\s*(\S.*)$", text, re.M | re.I)
+{{"themes": [{{"name": "Short name", "ideas": [1, 2, 5]}}], "duplicates": [[2, 5]]}}"""
+    return arrange_ideas(
+        ideas, await _ask_chairman(model, prompt, "grooming", trace, progress)
     )
-    # Without headings, numbers that do not simply count up may be steps of an idea.
-    counted = [int(title[2]) for title in titles] == [*range(1, len(titles) + 1)]
-    if not (headed or counted):
+
+
+async def _extract(
+    model: str, question: str, reply: str, trace: TraceCollector | None
+) -> list[dict[str, Any]]:
+    """Have the ideas of one reply that ignored IDEA_FORM copied into it."""
+    prompt = f"""A member of a brainstorm on this question did not write its ideas in the usual form.
+
+Question: {question}
+
+Its reply:
+
+{reply}
+
+Copy every idea from the reply into exactly this form, numbered from 1, and write nothing else. Do not add, merge, judge or leave out ideas. If the reply holds no ideas for the question, write only NO IDEAS.
+
+{IDEA_FORM}"""
+    text = await _ask_chairman(model, prompt, "grooming", trace, None)
+    if text.strip(" .*") == "NO IDEAS":
         return []
-    ideas = []
-    ends = [title.start() for title in titles[1:]] + [len(text)]
-    for position, (title, end) in enumerate(zip(titles, ends), start=1):
-        name, details = title[1] + title[3], text[title.end() : end]
-        # The whole idea may be on one line: "1. **Title**: text".
-        inline = r"\*\*(.+?)(?:[:.]\*\*|\*\*\s*[:.–—-]\s)\s*(.*)"
-        if one_line := re.match(inline, name):
-            name, details = one_line[1], one_line[2] + details
-        source = re.search(r"^[\W_]*From[\W_]+Responses?\b(.*)$", details, re.M)
-        letters = re.findall(r"\b[A-Z](?![a-zA-Z])", source[1]) if source else []
-        labels = [f"Response {letter}" for letter in letters]
-        if source:
-            details = details[: source.start()] + details[source.end() :]
-        ideas.append(
-            {
-                "id": position,
-                "title": name.replace("**", "").strip(" *_#:"),
-                "details": details.strip(),
-                "models": [label_to_model[x] for x in labels if x in label_to_model],
-            }
-        )
-    return ideas
+    # An unreadable copy must not cost the member's ideas, so its whole reply stays.
+    return read_ideas(text) or [{"title": UNSEPARATED, "details": reply}]
+
+
+class _Theme(BaseModel):
+    name: str
+    ideas: list[int]
+
+
+class _Grooming(BaseModel):
+    themes: list[_Theme]
+    duplicates: list[list[int]] = []
+
+
+def arrange_ideas(ideas: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Merge and order the ideas by the numbers in the chairman's reply. None gets lost."""
+    numbered = {n: {**idea, "also": []} for n, idea in enumerate(ideas, start=1)}
+    themes: dict[str, list[int]] = {}
+    try:
+        plan = _Grooming.model_validate(extract_json_object(text))
+    except ValidationError:
+        themes["Not grouped (grooming failed)"] = [*numbered]
+    else:
+        for numbers in plan.duplicates:
+            known = [
+                number
+                for number in numbers
+                # Whole replies are not the same idea, although their titles are equal.
+                if number in numbered and numbered[number]["title"] != UNSEPARATED
+            ]
+            for number in known[1:]:
+                kept, other = numbered[known[0]], numbered[number]
+                if other is kept:
+                    continue
+                kept["also"] += [other["title"], *other["also"]]
+                kept["models"] = [*dict.fromkeys(kept["models"] + other["models"])]
+                for n, idea in numbered.items():
+                    if idea is other:
+                        numbered[n] = kept
+        for theme in plan.themes[:THEME_LIMIT]:
+            name = _clean(theme.name) or "Other ideas"
+            themes.setdefault(name, []).extend(theme.ideas)
+        themes.setdefault("Other ideas", []).extend(numbered)  # Those it left out.
+
+    arranged: list[dict[str, Any]] = []
+    for theme_name, numbers in themes.items():
+        for idea in [numbered[number] for number in numbers if number in numbered]:
+            if "id" in idea:
+                continue
+            also = [t for t in dict.fromkeys(idea.pop("also")) if t != idea["title"]]
+            if also:
+                note = f"Also suggested as: {'; '.join(also)}"
+                idea["details"] = f"{idea['details']}\n\n{note}".strip()
+            idea |= {"id": len(arranged) + 1, "theme": theme_name}
+            arranged.append(idea)
+    return arranged
 
 
 async def shortlist_ideas(
@@ -211,11 +318,9 @@ async def shortlist_ideas(
     progress: ProgressCallback = None,
 ) -> dict[str, Any]:
     """Let the chairman choose. Without a readable choice the shortlist is empty."""
-    if len(ideas) < 2:
-        return {"shortlist": [], "reasons": ""}
-    listed = "\n\n".join(
-        f"Idea {idea['id']}: {idea['title']}\n{idea['details']}" for idea in ideas
-    )
+    if len(ideas) < 2:  # Nothing to choose.
+        return {"shortlist": [idea["id"] for idea in ideas], "reasons": ""}
+    listed = "\n".join(_all_in_brief(ideas))
     prompt = f"""A brainstorm on this question produced the ideas below.
 
 Question: {question}
@@ -242,13 +347,25 @@ def parse_choice(text: str, known: set[int]) -> dict[str, Any]:
     heading = r"(.*)^[\W_]*(?:\w+ ){0,2}SHORTLIST\b[^\n]*$(.*?^[\W_]*\d+[.):].*)"
     parts = re.fullmatch(heading, text, re.S | re.M | re.I)
     reasons, choices = parts.groups() if parts else (text, text)
-    lines = r"^[\W_]*\d+[.):].*?Idea\W*(\d+)"
+    lines = r"^[\W_]*\d+[.):].*?Idea[^\w\n]*(\d+)"
     numbers = re.findall(lines, choices, re.M | re.I)
     picks = [number for number in map(int, numbers) if number in known]
     return {
         "shortlist": list(dict.fromkeys(picks))[:SHORTLIST_SIZE],
-        "reasons": reasons.strip() or text,
+        "reasons": (reasons.strip() if picks else "") or text,
     }
+
+
+def write_up_parts(ideas: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Split the ideas by theme, and long themes again, so that no write-up gets long."""
+    parts: dict[str, list[dict[str, Any]]] = {}
+    for theme, group in groupby(ideas, key=lambda idea: idea["theme"]):
+        found = list(group)
+        for start in range(0, len(found), PART_SIZE):
+            name = f"{theme} (part {start // PART_SIZE + 1})" if start else theme
+            # A theme that is called like this part of another one joins it.
+            parts.setdefault(name, []).extend(found[start : start + PART_SIZE])
+    return parts
 
 
 async def write_up_ideas(
@@ -256,51 +373,86 @@ async def write_up_ideas(
     board: dict[str, Any],
     skills: str | None,
     additional_guidance: str | None,
+    written: dict[str, str],
+    save: Callable[[dict[str, str]], Awaitable[None]],
     trace: TraceCollector | None = None,
     progress: ProgressCallback = None,
 ) -> dict[str, Any]:
-    """Let the chairman work out the shortlist, or else every idea, as separate options."""
+    """Let the chairman work out the shortlist, or else every idea, as separate options.
+
+    Every idea means one call for each part. `written` holds the parts that were saved
+    before a restart, and `save` keeps each new one.
+    """
+
+    async def write(
+        strategy: str, evidence: dict[str, Any], progress: ProgressCallback
+    ) -> dict[str, Any]:
+        artifacts = {
+            "question": question,
+            "skills": skills,
+            "guidance": {
+                "strategy": strategy,
+                "additional_guidance": additional_guidance,
+            },
+            "evidence": evidence,
+        }
+        return await run_synthesis(
+            artifacts,
+            lambda: evidence_messages(artifacts),
+            trace,
+            progress,
+            timeout=SYNTHESIS_AGENT_TIMEOUT_SECONDS,
+        )
+
     ideas = {
         idea["id"]: {key: idea[key] for key in ("id", "title", "details")}
         for idea in board["ideas"]
     }
-    if board["skip_shortlist"]:
-        strategy = "all_ideas"
-        evidence = {"ideas": list(ideas.values())}
-    else:
-        strategy = "shortlist"
+    if not board["skip_shortlist"]:
         shortlist = [ideas.pop(number) for number in board["shortlist"]]
         evidence = {
             "shortlist": shortlist,
             "reasons": board["reasons"],
-            "other_ideas": list(ideas.values()),
+            # Titles are enough, unless the write-up has to choose.
+            "other_ideas": [f"Idea {n}: {idea['title']}" for n, idea in ideas.items()]
+            if shortlist
+            else _all_in_brief(board["ideas"]),
         }
-    artifacts = {
-        "question": question,
-        "skills": skills,
-        "guidance": {
-            "strategy": strategy,
-            "additional_guidance": additional_guidance,
-        },
-        "evidence": evidence,
-    }
-    result = await run_synthesis(
-        artifacts,
-        lambda: evidence_messages(artifacts),
-        trace,
-        progress,
-        timeout=SYNTHESIS_AGENT_TIMEOUT_SECONDS,
-    )
-    if strategy == "all_ideas":
-        text = add_left_out_ideas(result["response"], board["ideas"])
-        result = {**result, "response": text}
-    return result
+        return await write("shortlist", evidence, progress)
+
+    texts = []
+    failure = None
+    # ponytail: one part after another, because a CLI run knows a model's calls by their
+    # order. Give the calls names in run_ledger to write the parts at the same time.
+    for name, part in write_up_parts(board["ideas"]).items():
+
+        async def report(_: str, *update: Any, name: str = name) -> None:
+            if progress:
+                await progress(name, *update)
+
+        if name in written:
+            await report("", "complete", None)
+        else:
+            evidence = {"ideas": [ideas[idea["id"]] for idea in part]}
+            try:
+                result = await write("all_ideas", evidence, report)
+            except Exception as error:  # The other parts are still worth having.
+                failure = error
+                print(f"Warning: The write-up of {name!r} failed: {error}")
+            else:
+                text = add_left_out_ideas(result["response"], part)
+                written = {**written, name: text}
+                await save(written)
+        texts.append(
+            f"## {name}\n\n{written.get(name) or add_left_out_ideas('', part)}"
+        )
+    if failure and not written:
+        raise failure
+    return {"model": SYNTHESIS_MODEL, "response": "\n\n".join(texts)}
 
 
 def add_left_out_ideas(text: str, ideas: list[dict[str, Any]]) -> str:
     """Every idea was asked for, so add those without a heading of their own."""
-    if len(ideas) == 1:  # The members' whole lists, which cannot be checked this way.
-        return f"{text}\n\n## {ideas[0]['title']}\n\n{ideas[0]['details']}"
 
     def words(line: str) -> str:
         # "### Option 7: Title" is as good as the "### 7. Title" that was asked for.
@@ -310,15 +462,15 @@ def add_left_out_ideas(text: str, ideas: list[dict[str, Any]]) -> str:
     # Other lines, and other headings, may only mention an idea that has been left out.
     # ponytail: an idea with a reworded title is repeated, which beats losing one.
     headings = [words(line) for line in re.findall(r"^(?:#|\*\*).*", text, re.M)]
+    # The title is enough if only one idea has it, because options may be renumbered.
+    titles = {*headings, *(re.sub(r"^\d+ ", "", heading) for heading in headings)}
+    names = [words(idea["title"]) for idea in ideas]
     left_out = [
         f"### {idea['id']}. {idea['title']}\n\n{idea['details']}".strip()
-        for idea in ideas
-        if words(idea["title"]) not in headings
-        and not any(
-            heading.startswith(words(f"{idea['id']} {idea['title']}"))
-            for heading in headings
-        )
+        for idea, name in zip(ideas, names)
+        if not (name in titles and names.count(name) == 1)
+        and not any(heading.startswith(f"{idea['id']} {name}") for heading in headings)
     ]
-    return "\n\n".join(
-        [text, "## Not covered above", *left_out] if left_out else [text]
-    )
+    if left_out:
+        left_out.insert(0, "_Not covered by the write-up, so shown as collected:_")
+    return "\n\n".join(filter(None, [text, *left_out]))

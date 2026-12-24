@@ -209,7 +209,7 @@ export default function ChatInterface({
 			stage2: "Stage 2: Peer rankings in progress",
 			deliberation: "Deliberation: Models revising based on feedback",
 			brainstorm: `Brainstorm: Collecting ideas, round ${brainstormRound}`,
-			grooming: "Grooming: Merging duplicate ideas",
+			grooming: "Grooming: Merging duplicates and finding themes",
 			shortlist: "Shortlist: The chairman is choosing",
 			stage3: brainstormRound
 				? "Writing up the ideas"
@@ -1088,23 +1088,25 @@ export default function ChatInterface({
 									.
 								</li>
 								<li>
-									The chairman grooms the list: it merges duplicates and keeps
-									every distinct idea.
+									The chairman grooms the list: it merges duplicates and sorts
+									the ideas into themes.
 								</li>
 								{!skipShortlist && (
 									<li>The chairman shortlists the best five.</li>
 								)}
 								<li>
 									{skipShortlist
-										? "The chairman writes up every idea as a separate option."
+										? "The chairman writes up every idea as a separate option, one theme at a time."
 										: "The chairman writes up the shortlist as separate options instead of one answer."}
 								</li>
 							</ol>
 							{councilSize > 0 && (
 								<p className="mt-2">
 									About{" "}
-									{councilSize * brainstormRounds + (skipShortlist ? 2 : 3)}{" "}
-									model calls. Negative Mode is not used.
+									{councilSize * brainstormRounds + (skipShortlist ? 1 : 3)}{" "}
+									model calls
+									{skipShortlist && ", plus at least one for each theme"}.
+									Negative Mode is not used.
 								</p>
 							)}
 						</div>

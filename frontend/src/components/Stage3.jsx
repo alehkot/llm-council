@@ -210,6 +210,8 @@ export default function Stage3({
 		? BRAINSTORM_MODE
 		: SYNTHESIS_MODES.find((m) => m.value === activeVersion?.mode) ||
 			SYNTHESIS_MODES[1];
+	// Headings of all levels look the same, but a theme stands above its ideas.
+	const headings = isBrainstorm ? "[&_h2]:text-lg" : "";
 
 	// Calculate which modes are missing (for "Generate All Missing" button)
 	const existingModes = useMemo(() => {
@@ -491,7 +493,9 @@ export default function Stage3({
 								</DialogHeader>
 								<div className="flex-1 overflow-y-auto bg-gradient-to-b from-background via-background to-muted/40 px-6 py-5">
 									<div className="mx-auto max-w-3xl pr-4">
-										<Markdown className="text-[16px] leading-relaxed">
+										<Markdown
+											className={`text-[16px] leading-relaxed ${headings}`}
+										>
 											{activeVersion?.response || ""}
 										</Markdown>
 									</div>
@@ -671,7 +675,9 @@ export default function Stage3({
 				)}
 			</CardHeader>
 			<CardContent className="stage3-body">
-				<Markdown className="stage3-markdown text-[15px] leading-relaxed">
+				<Markdown
+					className={`stage3-markdown text-[15px] leading-relaxed ${headings}`}
+				>
 					{activeVersion?.response || ""}
 				</Markdown>
 			</CardContent>
