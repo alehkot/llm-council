@@ -181,7 +181,7 @@ try:
     out, err = ask.finish(0)
     assert out == "Final answer\n", out
     assert "Keep at least one answer" in err, err
-    assert "Answers: 2 of 2" in err, err
+    assert "Answers: 2 of 2" in err and err.count("Accepted") == 4, err
     first = run_id(err)
     passed("ask: editor, refinement, every kind of field, a refused answer")
 

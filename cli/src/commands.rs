@@ -133,7 +133,12 @@ async fn decide(
             eprintln!("{reason}");
             mutate(client, run, "/resume", None).await
         }
-        reply => reply,
+        Ok(state) => {
+            // Real models can take a minute to finish the next visible step.
+            eprintln!("Accepted; the council continues.");
+            Ok(state)
+        }
+        failed => failed,
     }
 }
 /// Wait for the run to change, riding out a backend that restarts meanwhile.
