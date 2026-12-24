@@ -1,11 +1,12 @@
-//! Unwired prompt collection for future ask/resume drivers. No network or storage.
+//! Prompt collection for ask/resume. No network or storage.
 //! Backend schema/answer validation remains authoritative. Terminal implementations
 //! receive display copies and return explicit choices; values sent back retain the
-//! original bytes. No automatic retry, default acceptance or prompt-answer replay.
+//! original bytes. Nothing is answered or defaulted without the user's choice.
 use crate::input::is_blank;
 use crate::output::terminal_text;
 use crate::wire::{AnswerRequest, AnswerValue, FieldType, PromptField, PromptInstance};
 use std::collections::{BTreeMap, HashSet};
+use std::ops::ControlFlow;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -33,20 +34,22 @@ pub enum Collected {
         answer: AnswerRequest,
     },
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PromptView {
     pub title: String,
     pub description: String,
     pub skip_allowed: bool,
+    /// Everything that will be asked, so answering or skipping is an informed choice.
+    pub fields: Vec<FieldView>,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FieldView {
     pub field_type: FieldType,
     pub label: String,
     pub description: Option<String>,
     pub required: bool,
-    /// Display labels/values, never wire values. Indices refer to this order.
-    pub options: Vec<(String, String, Option<String>)>,
+    /// Display labels and descriptions, never wire values. Indices refer to this order.
+    pub options: Vec<(String, Option<String>)>,
     /// Display only. Accepting it requires FieldChoice::UseDefault.
     pub default: Option<String>,
 }
@@ -63,13 +66,15 @@ pub enum FieldChoice {
     Select(usize),
     MultiSelect(Vec<usize>),
     Checkbox(bool),
+    /// Compose text with PromptTerminal::edit, starting from the field's default.
+    Edit,
     UseDefault,
     Omit,
     Leave,
     Interrupt,
 }
 /// Implementations must bound reads using max_text_chars and provide a controlling
-/// terminal when stdin carries the question. No real terminal implementation here.
+/// terminal when stdin carries the question. See prompt_terminal for the real one.
 /// Return an error on EOF/output failure, never an implicit default or answer.
 pub trait PromptTerminal {
     fn begin(&mut self, prompt: &PromptView) -> Result<PromptChoice, CollectError>;
@@ -78,6 +83,14 @@ pub trait PromptTerminal {
         field: &FieldView,
         max_text_chars: usize,
     ) -> Result<FieldChoice, CollectError>;
+    /// Compose longer text, starting from the original (unescaped) default.
+    fn edit(&mut self, _initial: &str) -> Result<String, CollectError> {
+        Err(CollectError::InvalidAnswer)
+    }
+    /// Report an unusable answer. True asks the same field again.
+    fn reject(&mut self, _error: &CollectError) -> bool {
+        false
+    }
 }
 
 fn valid_value(field: &PromptField, value: &AnswerValue, required: bool, limits: Limits) -> bool {
@@ -127,6 +140,16 @@ fn validate(instance: &PromptInstance, limits: Limits) -> Result<(), CollectErro
     Ok(())
 }
 fn view(field: &PromptField) -> FieldView {
+    let label = |value: &String| {
+        let option = field.options.iter().find(|o| o.value == *value);
+        option.map_or(value, |o| &o.label).clone()
+    };
+    let default = field.default.as_ref().map(|value| match value {
+        AnswerValue::Text(value) => label(value),
+        AnswerValue::Boolean(yes) => if *yes { "yes" } else { "no" }.to_owned(),
+        AnswerValue::Selections(values) if values.is_empty() => "none".to_owned(),
+        AnswerValue::Selections(values) => values.iter().map(label).collect::<Vec<_>>().join(", "),
+    });
     FieldView {
         field_type: field.field_type.clone(),
         label: terminal_text(&field.label),
@@ -138,20 +161,65 @@ fn view(field: &PromptField) -> FieldView {
             .map(|o| {
                 (
                     terminal_text(&o.label),
-                    terminal_text(&o.value),
                     o.description.as_deref().map(terminal_text),
                 )
             })
             .collect(),
-        default: field
-            .default
-            .as_ref()
-            .map(|v| terminal_text(&serde_json::to_string(v).expect("AnswerValue serializes"))),
+        default: default.as_deref().map(terminal_text),
     }
 }
-/// One bounded pass: at most one begin call and one call per field. Invalid input
-/// returns an error rather than looping. The caller must explicitly decide whether
-/// to offer another collection attempt. Partial answers are discarded on detach.
+/// One field's answer, None when it was left out, or a reason to stop asking.
+fn answer(
+    field: &PromptField,
+    limits: Limits,
+    terminal: &mut impl PromptTerminal,
+) -> Result<ControlFlow<Collected, Option<AnswerValue>>, CollectError> {
+    let value = match terminal.field(&view(field), limits.text_chars)? {
+        FieldChoice::Leave => return Ok(ControlFlow::Break(Collected::NeedsInput)),
+        FieldChoice::Interrupt => return Ok(ControlFlow::Break(Collected::Interrupted)),
+        FieldChoice::Omit => {
+            if field.required {
+                return Err(CollectError::InvalidAnswer);
+            }
+            return Ok(ControlFlow::Continue(None));
+        }
+        FieldChoice::UseDefault => field.default.clone().ok_or(CollectError::InvalidAnswer)?,
+        FieldChoice::Edit => AnswerValue::Text(terminal.edit(match &field.default {
+            Some(AnswerValue::Text(text)) => text,
+            _ => "",
+        })?),
+        FieldChoice::Text(s) => {
+            if field.field_type != FieldType::Text {
+                return Err(CollectError::InvalidAnswer);
+            }
+            AnswerValue::Text(s)
+        }
+        FieldChoice::Checkbox(b) => AnswerValue::Boolean(b),
+        FieldChoice::Select(i) => {
+            if field.field_type != FieldType::Select {
+                return Err(CollectError::InvalidAnswer);
+            }
+            let option = field.options.get(i).ok_or(CollectError::InvalidAnswer)?;
+            AnswerValue::Text(option.value.clone())
+        }
+        FieldChoice::MultiSelect(indices) => {
+            if field.field_type != FieldType::MultiSelect || indices.len() > field.options.len() {
+                return Err(CollectError::InvalidAnswer);
+            }
+            let values = indices.into_iter().map(|i| {
+                let option = field.options.get(i).ok_or(CollectError::InvalidAnswer)?;
+                Ok(option.value.clone())
+            });
+            AnswerValue::Selections(values.collect::<Result<_, _>>()?)
+        }
+    };
+    if !valid_value(field, &value, field.required, limits) {
+        return Err(CollectError::InvalidAnswer);
+    }
+    Ok(ControlFlow::Continue(Some(value)))
+}
+/// Ask for each field in order. An unusable answer is asked again only if the
+/// terminal agrees; otherwise it is an error. Partial answers are discarded on detach.
 pub fn collect(
     expected_run: Uuid,
     instance: &PromptInstance,
@@ -171,6 +239,7 @@ pub fn collect(
         title: terminal_text(&prompt.title),
         description: terminal_text(&prompt.description),
         skip_allowed: prompt.skip_allowed,
+        fields: prompt.fields.iter().map(view).collect(),
     })? {
         PromptChoice::Skip => {
             if !prompt.skip_allowed {
@@ -191,59 +260,19 @@ pub fn collect(
     }
     let mut responses = BTreeMap::new();
     for field in &prompt.fields {
-        let value = match terminal.field(&view(field), limits.text_chars)? {
-            FieldChoice::Leave => return Ok(Collected::NeedsInput),
-            FieldChoice::Interrupt => return Ok(Collected::Interrupted),
-            FieldChoice::Omit => {
-                if field.required {
-                    return Err(CollectError::InvalidAnswer);
-                }
-                continue;
-            }
-            FieldChoice::UseDefault => field.default.clone().ok_or(CollectError::InvalidAnswer)?,
-            FieldChoice::Text(s) => {
-                if field.field_type != FieldType::Text {
-                    return Err(CollectError::InvalidAnswer);
-                }
-                AnswerValue::Text(s)
-            }
-            FieldChoice::Checkbox(b) => AnswerValue::Boolean(b),
-            FieldChoice::Select(i) => {
-                if field.field_type != FieldType::Select {
-                    return Err(CollectError::InvalidAnswer);
-                }
-                AnswerValue::Text(
-                    field
-                        .options
-                        .get(i)
-                        .ok_or(CollectError::InvalidAnswer)?
-                        .value
-                        .clone(),
-                )
-            }
-            FieldChoice::MultiSelect(indices) => {
-                if field.field_type != FieldType::MultiSelect || indices.len() > field.options.len()
-                {
-                    return Err(CollectError::InvalidAnswer);
-                }
-                AnswerValue::Selections(
-                    indices
-                        .into_iter()
-                        .map(|i| {
-                            field
-                                .options
-                                .get(i)
-                                .map(|o| o.value.clone())
-                                .ok_or(CollectError::InvalidAnswer)
-                        })
-                        .collect::<Result<_, _>>()?,
-                )
+        let value = loop {
+            match answer(field, limits, terminal) {
+                Err(error) if error != CollectError::Terminal && terminal.reject(&error) => {}
+                result => break result?,
             }
         };
-        if !valid_value(field, &value, field.required, limits) {
-            return Err(CollectError::InvalidAnswer);
+        match value {
+            ControlFlow::Break(left) => return Ok(left),
+            ControlFlow::Continue(Some(value)) => {
+                responses.insert(field.id.as_str().to_owned(), value);
+            }
+            ControlFlow::Continue(None) => {}
         }
-        responses.insert(field.id.as_str().to_owned(), value);
     }
     Ok(Collected::Answer {
         run_id: expected_run,

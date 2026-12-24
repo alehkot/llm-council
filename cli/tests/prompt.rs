@@ -23,6 +23,9 @@ struct Terminal {
     calls: usize,
     views: Vec<FieldView>,
     header: Option<PromptView>,
+    /// Texts the editor saves in turn; asking again is allowed only with these.
+    edits: VecDeque<&'static str>,
+    drafts: Vec<String>,
 }
 impl Terminal {
     fn new(choices: Vec<FieldChoice>) -> Self {
@@ -32,30 +35,29 @@ impl Terminal {
             calls: 0,
             views: vec![],
             header: None,
+            edits: VecDeque::new(),
+            drafts: vec![],
         }
     }
 }
 impl PromptTerminal for Terminal {
     fn begin(&mut self, view: &PromptView) -> Result<PromptChoice, CollectError> {
         self.calls += 1;
-        self.header = Some(PromptView {
-            title: view.title.clone(),
-            description: view.description.clone(),
-            skip_allowed: view.skip_allowed,
-        });
+        self.header = Some(view.clone());
         Ok(self.begin.take().unwrap())
     }
     fn field(&mut self, view: &FieldView, _max: usize) -> Result<FieldChoice, CollectError> {
         self.calls += 1;
-        self.views.push(FieldView {
-            field_type: view.field_type.clone(),
-            label: view.label.clone(),
-            description: view.description.clone(),
-            required: view.required,
-            options: view.options.clone(),
-            default: view.default.clone(),
-        });
+        self.views.push(view.clone());
         self.choices.pop_front().ok_or(CollectError::Terminal)
+    }
+    fn edit(&mut self, initial: &str) -> Result<String, CollectError> {
+        self.drafts.push(initial.to_owned());
+        let text = self.edits.pop_front().ok_or(CollectError::InvalidAnswer)?;
+        Ok(text.to_owned())
+    }
+    fn reject(&mut self, _: &CollectError) -> bool {
+        !self.edits.is_empty()
     }
 }
 fn run(p: &PromptInstance, t: &mut Terminal) -> Result<Collected, CollectError> {
@@ -308,21 +310,22 @@ fn display_is_escaped_but_selection_retains_original_value() {
         AnswerValue::Text("raw\u{1b}[2J".into())
     );
     let header = t.header.as_ref().unwrap();
-    let view = &t.views[0];
-    for text in [
-        &header.title,
-        &header.description,
-        &view.label,
-        view.description.as_ref().unwrap(),
-        &view.options[0].0,
-        &view.options[0].1,
-        view.options[0].2.as_ref().unwrap(),
-        view.default.as_ref().unwrap(),
-    ] {
-        assert!(!text.contains(['\u{1b}', '\r', '\u{202e}']));
+    // The form shown first is escaped too.
+    for view in [&t.views[0], &header.fields[0]] {
+        for text in [
+            &header.title,
+            &header.description,
+            &view.label,
+            view.description.as_ref().unwrap(),
+            &view.options[0].0,
+            view.options[0].1.as_ref().unwrap(),
+            view.default.as_ref().unwrap(),
+        ] {
+            assert!(!text.contains(['\u{1b}', '\r', '\u{202e}']));
+        }
+        assert_eq!(view.default.as_ref(), Some(&view.options[0].0));
     }
-    assert!(t.views[0].options[0].1.contains("\\u{1b}"));
-    assert!(!t.header.unwrap().description.contains('\u{202e}'));
+    assert!(t.views[0].options[0].0.contains("\\u{202e}"));
 }
 #[test]
 fn missing_terminal_input_is_error_not_answer() {
@@ -363,4 +366,21 @@ fn text_choice_cannot_bypass_selection_index_mapping() {
         ),
         Err(CollectError::InvalidAnswer)
     );
+}
+
+#[test]
+fn editor_starts_from_the_original_default_and_a_blank_text_is_asked_again() {
+    let mut p = single(2);
+    p.prompt.fields[0].required = true;
+    p.prompt.fields[0].default = Some(AnswerValue::Text("Draft\u{1b}".into()));
+    let mut t = Terminal::new(vec![FieldChoice::Edit, FieldChoice::Edit]);
+    t.edits = ["  ", "Longer\ntext"].into();
+    let Collected::Answer { answer, .. } = run(&p, &mut t).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        answer.responses["details"],
+        AnswerValue::Text("Longer\ntext".into())
+    );
+    assert_eq!(t.drafts, ["Draft\u{1b}"; 2]);
 }

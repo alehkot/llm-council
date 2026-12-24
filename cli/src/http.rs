@@ -1,9 +1,12 @@
-//! Origin-bound configuration and skill reads. No consultation mutation or credential store.
+//! Origin-bound requests to the local backend. No credential store.
 use std::{fmt, time::Duration};
 
 use reqwest::{header::HeaderValue, redirect::Policy, Client, StatusCode};
 
-use crate::config::{BackendConfig, BackendOrigin, REQUIRED_API_VERSION};
+use crate::{
+    config::{BackendConfig, BackendOrigin, REQUIRED_API_VERSION},
+    output::terminal_text,
+};
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
@@ -37,7 +40,7 @@ impl fmt::Display for ProbeError {
             Self::LockedOut => f.write_str("Backend requests are rate limited or locked out. Stop and check the backend before reconnecting."),
             Self::AuthenticationStopped => f.write_str("Authentication probing has stopped after a rejected key or lockout. Reconfigure before reconnecting."),
             Self::Connection => f.write_str("Could not reach the local backend. From the project root run: uv run python -m backend.main"),
-            Self::Timeout => f.write_str("The local backend request timed out. No retry was made."),
+            Self::Timeout => f.write_str("The local backend did not reply in time."),
             Self::Redirect => f.write_str("The local backend returned a redirect, which was not followed."),
             Self::HttpStatus(status) => write!(f, "The local backend returned HTTP {status}. No retry was made."),
             Self::ResponseTooLarge => f.write_str("The backend response exceeded its size limit."),
@@ -50,6 +53,31 @@ impl fmt::Display for ProbeError {
     }
 }
 impl std::error::Error for ProbeError {}
+
+/// Why a run request failed. Only this carries backend text, and only for display.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunError {
+    Transport(ProbeError),
+    /// An error status with the backend's explanation, already escaped.
+    Refused(u16, String),
+    /// A reply that is not the requested run.
+    InvalidRun,
+}
+impl From<ProbeError> for RunError {
+    fn from(error: ProbeError) -> Self {
+        Self::Transport(error)
+    }
+}
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(error) => error.fmt(f),
+            Self::Refused(_, explanation) => f.write_str(explanation),
+            Self::InvalidRun => f.write_str("The backend's reply does not describe this run. Update the CLI and the backend together."),
+        }
+    }
+}
+impl std::error::Error for RunError {}
 
 /// One validated origin and in-memory key per client. A fresh client is required
 /// after authentication rejection. Command requests use fixed basic-run routes.
@@ -156,8 +184,13 @@ impl ConfigClient {
     }
 
     async fn fetch_body(&mut self, path: &str) -> Result<Vec<u8>, ProbeError> {
-        self.request(reqwest::Method::GET, path, &[], None, MAX_CONFIG_BYTES)
-            .await
+        let (status, body) = self
+            .request(reqwest::Method::GET, path, &[], None, MAX_CONFIG_BYTES)
+            .await?;
+        if !status.is_success() {
+            return Err(ProbeError::HttpStatus(status.as_u16()));
+        }
+        Ok(body)
     }
 
     pub async fn basic_config(&mut self) -> Result<BackendConfig, ProbeError> {
@@ -175,13 +208,24 @@ impl ConfigClient {
         suffix: &str,
         query: &[(&str, &str)],
         body: Option<serde_json::Value>,
-    ) -> Result<Vec<u8>, ProbeError> {
+    ) -> Result<Vec<u8>, RunError> {
         let path = match run {
             Some(id) => format!("/api/basic-runs/{id}{suffix}"),
             None => "/api/basic-runs".to_owned(),
         };
-        self.request(method, &path, query, body, 32 * 1024 * 1024)
-            .await
+        let (status, body) = self
+            .request(method, &path, query, body, 32 * 1024 * 1024)
+            .await?;
+        if status.is_success() {
+            return Ok(body);
+        }
+        let explanation = serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|body| body["detail"].as_str().map(terminal_text))
+            // A service that echoes request headers must not put the key on screen.
+            .filter(|text| !self.key.to_str().is_ok_and(|key| text.contains(key)))
+            .unwrap_or_else(|| ProbeError::HttpStatus(status.as_u16()).to_string());
+        Err(RunError::Refused(status.as_u16(), explanation))
     }
 
     async fn request(
@@ -191,7 +235,7 @@ impl ConfigClient {
         query: &[(&str, &str)],
         body: Option<serde_json::Value>,
         limit: usize,
-    ) -> Result<Vec<u8>, ProbeError> {
+    ) -> Result<(StatusCode, Vec<u8>), ProbeError> {
         if self.authentication_stopped {
             return Err(ProbeError::AuthenticationStopped);
         }
@@ -223,9 +267,6 @@ impl ConfigClient {
         if status.is_redirection() {
             return Err(ProbeError::Redirect);
         }
-        if !status.is_success() {
-            return Err(ProbeError::HttpStatus(status.as_u16()));
-        }
         if response
             .content_length()
             .is_some_and(|size| size > limit as u64)
@@ -239,7 +280,7 @@ impl ConfigClient {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(body)
+        Ok((status, body))
     }
 }
 

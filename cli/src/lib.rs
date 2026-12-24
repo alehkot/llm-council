@@ -26,3 +26,9 @@ pub mod ask_input;
 
 #[cfg(unix)]
 pub mod commands;
+
+#[cfg(unix)]
+pub mod signals;
+
+#[cfg(unix)]
+pub mod editor;

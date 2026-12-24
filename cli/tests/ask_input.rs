@@ -28,6 +28,7 @@ fn ask(question: Option<&str>) -> Ask {
         question: question.map(str::to_owned),
         file: None,
         refine: false,
+        negative_prompt: None,
         skill_ids: vec![],
         detach: false,
     }
@@ -63,6 +64,10 @@ fn argument_preserves_exact_unicode_whitespace_and_policy() {
     assert_eq!(r.interaction_policy, InteractionPolicy::Persistent);
     assert_eq!(r.recovery_policy, RecoveryPolicy::ExplicitRetry);
     assert!(r.negative_prompt.is_none());
+    a = ask(Some("Question"));
+    a.negative_prompt = Some("  Costs\n".into());
+    let r = prepare_with_stdin(&a, &config(), false, &mut Forbidden).unwrap();
+    assert_eq!(r.negative_prompt.as_deref(), Some("  Costs\n"));
 }
 #[test]
 fn file_reads_real_exact_content_without_stdin() {
@@ -146,6 +151,17 @@ fn skills_invalid_duplicate_or_over_limit_fail_before_read() {
         assert_eq!(
             prepare_with_stdin(&a, &config(), false, &mut Forbidden),
             Err(InputError::InvalidSkills)
+        );
+    }
+}
+#[test]
+fn unusable_negative_prompts_fail_before_read() {
+    for text in [" \n".to_owned(), "я".repeat(101)] {
+        let mut a = ask(Some("-"));
+        a.negative_prompt = Some(text);
+        assert_eq!(
+            prepare_with_stdin(&a, &config(), false, &mut Forbidden),
+            Err(InputError::InvalidNegativePrompt)
         );
     }
 }

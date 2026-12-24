@@ -1,7 +1,7 @@
-//! Plain single-line prompt adapter using the Unix controlling terminal.
+//! Plain line prompts on the Unix controlling terminal.
 //! Opens lazily, never consumes piped stdin or writes to stdout, and never changes
-//! terminal modes. Canonical line editing and Ctrl-C remain OS behavior; this is
-//! not a signal handler, multiline editor or a connected consultation command.
+//! terminal modes: line editing and Ctrl-C remain OS behavior. Longer text goes
+//! through the user's editor.
 use crate::output::terminal_text;
 use crate::prompt::{
     CollectError, FieldChoice, FieldView, PromptChoice, PromptTerminal, PromptView,
@@ -10,7 +10,7 @@ use crate::wire::FieldType;
 use std::io::{Read, Write};
 
 // Below the POSIX minimum canonical input capacity (255 bytes). Reject before
-// a kernel can silently truncate a longer line. Multiline/editor input is deferred.
+// a kernel can silently truncate a longer line.
 const MAX_LINE_BYTES: usize = 240;
 
 /// Collect through the real controlling terminal. No terminal/EOF/output failure
@@ -34,6 +34,34 @@ pub fn collect_from_terminal(
     }
 }
 
+/// Ask a yes/no question on the controlling terminal. Only a typed "yes" agrees:
+/// no terminal, a closed one and Ctrl-C all mean no.
+#[cfg(unix)]
+pub fn confirm(question: &str) -> bool {
+    open().and_then(|mut terminal| terminal.confirm(question)) == Ok(true)
+}
+
+#[cfg(unix)]
+fn open() -> Result<LineTerminal<std::fs::File, std::fs::File>, CollectError> {
+    use nix::sys::termios::{tcflush, FlushArg};
+    use std::io::IsTerminal;
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|_| CollectError::Terminal)?;
+    if !tty.is_terminal() {
+        return Err(CollectError::Terminal);
+    }
+    // Keys pressed before a question appeared must not answer it.
+    tcflush(&tty, FlushArg::TCIFLUSH).map_err(|_| CollectError::Terminal)?;
+    let writer = tty.try_clone().map_err(|_| CollectError::Terminal)?;
+    Ok(LineTerminal {
+        reader: tty,
+        writer,
+    })
+}
+
 #[derive(Default)]
 pub struct ControllingTerminal {
     #[cfg(unix)]
@@ -43,24 +71,7 @@ impl PromptTerminal for ControllingTerminal {
     fn begin(&mut self, prompt: &PromptView) -> Result<PromptChoice, CollectError> {
         #[cfg(unix)]
         {
-            use std::io::IsTerminal;
-            let tty = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open("/dev/tty")
-                .map_err(|_| CollectError::Terminal)?;
-            if !tty.is_terminal() {
-                return Err(CollectError::Terminal);
-            }
-            let writer = tty.try_clone().map_err(|_| CollectError::Terminal)?;
-            self.terminal = Some(LineTerminal {
-                reader: tty,
-                writer,
-            });
-            self.terminal
-                .as_mut()
-                .ok_or(CollectError::Terminal)?
-                .begin(prompt)
+            self.terminal.insert(open()?).begin(prompt)
         }
         #[cfg(not(unix))]
         {
@@ -85,6 +96,16 @@ impl PromptTerminal for ControllingTerminal {
             let _ = (field, max_text_chars);
             Err(CollectError::Terminal)
         }
+    }
+    #[cfg(unix)]
+    fn edit(&mut self, initial: &str) -> Result<String, CollectError> {
+        crate::editor::edit(initial).map_err(|_| CollectError::InvalidAnswer)
+    }
+    #[cfg(unix)]
+    fn reject(&mut self, error: &CollectError) -> bool {
+        self.terminal
+            .as_mut()
+            .is_some_and(|terminal| terminal.reject(error))
     }
 }
 
@@ -126,69 +147,82 @@ impl<R: Read, W: Write> LineTerminal<R, W> {
         }
         String::from_utf8(bytes).map_err(|_| CollectError::InvalidAnswer)
     }
+    #[cfg(any(unix, test))]
+    fn confirm(&mut self, question: &str) -> Result<bool, CollectError> {
+        loop {
+            self.write(&format!("{} Type yes or no: ", terminal_text(question)))?;
+            match self.line(32).as_deref() {
+                Ok("yes") => return Ok(true),
+                Ok("no") => return Ok(false),
+                Err(CollectError::Terminal) => return Err(CollectError::Terminal),
+                _ => {}
+            }
+        }
+    }
 }
 impl<R: Read, W: Write> PromptTerminal for LineTerminal<R, W> {
     fn begin(&mut self, prompt: &PromptView) -> Result<PromptChoice, CollectError> {
-        self.write(&format!(
-            "{}\n{}\nType answer, {}leave: ",
+        let mut form = format!(
+            "\n{}\n{}\n\n",
             terminal_text(&prompt.title),
-            terminal_text(&prompt.description),
-            if prompt.skip_allowed {
-                "skip, or "
-            } else {
-                "or "
+            terminal_text(&prompt.description)
+        );
+        for field in &prompt.fields {
+            form += &format!("- {}", terminal_text(&field.label));
+            if let Some(default) = field.default.as_deref().filter(|text| !text.is_empty()) {
+                form += &format!(": {}", terminal_text(default));
             }
-        ))?;
-        match self.line(32)?.as_str() {
-            "answer" => Ok(PromptChoice::Answer),
-            "skip" if prompt.skip_allowed => Ok(PromptChoice::Skip),
-            "leave" => Ok(PromptChoice::Leave),
-            _ => Err(CollectError::InvalidAnswer),
+            form.push('\n');
         }
+        self.write(&form)?;
+        loop {
+            self.write(if prompt.skip_allowed {
+                "\nType answer, skip, or leave: "
+            } else {
+                "\nType answer, or leave: "
+            })?;
+            match self.line(32).as_deref() {
+                Ok("answer") => break,
+                Ok("skip") if prompt.skip_allowed => return Ok(PromptChoice::Skip),
+                Ok("leave") => return Ok(PromptChoice::Leave),
+                Err(CollectError::Terminal) => return Err(CollectError::Terminal),
+                _ => {}
+            }
+        }
+        self.write("Enter accepts a default. /omit leaves out an optional field. /leave stops; answer later.\n")?;
+        Ok(PromptChoice::Answer)
     }
     fn field(
         &mut self,
         field: &FieldView,
         max_text_chars: usize,
     ) -> Result<FieldChoice, CollectError> {
-        self.write(&format!(
-            "\n{}{}\n",
-            terminal_text(&field.label),
-            if field.required {
-                " (required)"
-            } else {
-                " (optional)"
-            }
-        ))?;
+        let mut form = format!("\n{}", terminal_text(&field.label));
+        form += if field.required {
+            " (required)\n"
+        } else {
+            "\n"
+        };
         if let Some(description) = &field.description {
-            self.write(&format!("{}\n", terminal_text(description)))?;
+            form += &format!("{}\n", terminal_text(description));
         }
-        for (i, (label, value, description)) in field.options.iter().enumerate() {
-            self.write(&format!(
-                "{}. {} [{}]\n",
-                i + 1,
-                terminal_text(label),
-                terminal_text(value)
-            ))?;
+        for (i, (label, description)) in field.options.iter().enumerate() {
+            form += &format!("  {}. {}", i + 1, terminal_text(label));
             if let Some(description) = description {
-                self.write(&format!("   {}\n", terminal_text(description)))?;
+                form += &format!(": {}", terminal_text(description));
             }
+            form.push('\n');
         }
-        if let Some(default) = &field.default {
-            self.write(&format!(
-                "Default: {}; type /default to accept it explicitly.\n",
-                terminal_text(default)
-            ))?;
+        if let Some(default) = field.default.as_deref().filter(|text| !text.is_empty()) {
+            form += &format!("Default: {}\n", terminal_text(default));
         }
-        self.write("/leave detaches; /omit omits an optional field.\n")?;
-        self.write(match field.field_type {
-            FieldType::Text => {
-                "Single-line text, max 240 bytes (prefix // for a literal leading slash): "
-            }
-            FieldType::Select => "Choose one option number: ",
-            FieldType::MultiSelect => "Choose comma-separated option numbers, or none: ",
-            FieldType::Checkbox => "Type yes or no: ",
-        })?;
+        form += match field.field_type {
+            FieldType::Text => "One line, or /edit to use your editor: ",
+            FieldType::Select => "Number: ",
+            FieldType::MultiSelect => "Numbers separated by commas, or none: ",
+            FieldType::Checkbox => "yes or no: ",
+        };
+        self.write(&form)?;
         // Two leading slash bytes permit escaping a literal command without
         // reducing the caller's text limit. The collector checks Unicode count.
         let max_bytes = if field.field_type == FieldType::Text {
@@ -200,11 +234,13 @@ impl<R: Read, W: Write> PromptTerminal for LineTerminal<R, W> {
         match line.as_str() {
             "/leave" => return Ok(FieldChoice::Leave),
             "/omit" if !field.required => return Ok(FieldChoice::Omit),
-            "/default" if field.default.is_some() => return Ok(FieldChoice::UseDefault),
-            "/omit" | "/default" => return Err(CollectError::InvalidAnswer),
+            "/edit" if field.field_type == FieldType::Text => return Ok(FieldChoice::Edit),
+            "" if field.default.is_some() => return Ok(FieldChoice::UseDefault),
+            "/omit" => return Err(CollectError::InvalidAnswer),
             _ => {}
         }
         match field.field_type {
+            // A second slash escapes text that would otherwise be a command.
             FieldType::Text => Ok(FieldChoice::Text(if line.starts_with("//") {
                 line[1..].to_owned()
             } else {
@@ -231,6 +267,15 @@ impl<R: Read, W: Write> PromptTerminal for LineTerminal<R, W> {
                 Ok(FieldChoice::MultiSelect(indices))
             }
         }
+    }
+    fn reject(&mut self, error: &CollectError) -> bool {
+        self.write(match error {
+            CollectError::LimitExceeded => {
+                "Too long for one line (240 bytes at most); /edit opens your editor.\n"
+            }
+            _ => "That does not answer this field; try again.\n",
+        })
+        .is_ok()
     }
 }
 fn index(value: &str, count: usize) -> Result<usize, CollectError> {
@@ -288,11 +333,14 @@ mod tests {
             answer.responses["areas"],
             AnswerValue::Selections(vec!["risk".into()])
         );
-        assert!(String::from_utf8(display).unwrap().contains("/default"));
+        // The whole form is shown before the first choice.
+        let display = String::from_utf8(display).unwrap();
+        let (form, _) = display.split_once("Type answer").unwrap();
+        assert!(form.contains("Сохранить текст"));
     }
     #[test]
     fn literal_commands_and_explicit_defaults() {
-        let (result, _) = collect_input(b"answer\n/default\n/omit\n//leave\n/default\n");
+        let (result, _) = collect_input(b"answer\n\n/omit\n//leave\n\n");
         let Collected::Answer { answer, .. } = result.unwrap() else {
             panic!()
         };
@@ -304,7 +352,7 @@ mod tests {
     }
     #[test]
     fn empty_begin_and_eof_never_answer() {
-        assert_eq!(collect_input(b"\n").0, Err(CollectError::InvalidAnswer));
+        assert_eq!(collect_input(b"\n").0, Err(CollectError::Terminal));
         assert_eq!(collect_input(b"answer\n1\n").0, Err(CollectError::Terminal));
         assert_eq!(collect_input(b"answer").0, Err(CollectError::Terminal));
     }
@@ -316,7 +364,7 @@ mod tests {
         );
     }
     #[test]
-    fn invalid_selection_and_duplicate_or_empty_values_reject() {
+    fn unusable_lines_are_asked_again_and_never_answer() {
         for input in [
             "answer\n0\n",
             "answer\n2\n",
@@ -324,10 +372,33 @@ mod tests {
             "answer\n1\n1,1\n",
             "answer\n1\n1,\n",
         ] {
-            assert_eq!(
-                collect_input(input.as_bytes()).0,
-                Err(CollectError::InvalidAnswer)
-            );
+            let (result, display) = collect_input(input.as_bytes());
+            assert_eq!(result, Err(CollectError::Terminal));
+            assert!(String::from_utf8(display).unwrap().contains("try again"));
+        }
+        let long = "x".repeat(MAX_LINE_BYTES + 1);
+        let input = format!("anwser\nanswer\n9\n1\n1,1\n1\n{long}\nshort\nmaybe\nyes\n");
+        let Collected::Answer { answer, .. } = collect_input(input.as_bytes()).0.unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            answer.responses["details"],
+            AnswerValue::Text("short".into())
+        );
+        assert_eq!(answer.responses["confirmed"], AnswerValue::Boolean(true));
+    }
+    #[test]
+    fn only_a_typed_yes_confirms() {
+        for (input, expected) in [
+            ("yes\n", Ok(true)),
+            ("\ny\nno\n", Ok(false)),
+            ("y\n", Err(CollectError::Terminal)),
+        ] {
+            let mut tty = LineTerminal {
+                reader: Cursor::new(input),
+                writer: Vec::new(),
+            };
+            assert_eq!(tty.confirm("Send it again?"), expected);
         }
     }
     #[test]
@@ -374,6 +445,7 @@ mod tests {
             title: "bad\u{1b}[2J".into(),
             description: "bidi\u{202e}".into(),
             skip_allowed: false,
+            fields: vec![],
         })
         .unwrap();
         let output = String::from_utf8(tty.writer).unwrap();
@@ -398,7 +470,8 @@ mod tests {
             tty.begin(&PromptView {
                 title: "x".into(),
                 description: "".into(),
-                skip_allowed: false
+                skip_allowed: false,
+                fields: vec![],
             })
             .unwrap_err(),
             CollectError::Terminal

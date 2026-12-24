@@ -90,7 +90,7 @@ async fn main() -> ExitCode {
             };
             match council_cli::commands::execute(&cli, &origin, &mut client).await {
                 Ok(code) => ExitCode::from(code),
-                Err(message) => failure(cli.json, 1, "consultation", &message),
+                Err(error) => failure(cli.json, error.code, error.kind(), &error.message),
             }
         }
         #[cfg(not(unix))]

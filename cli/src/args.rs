@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::config::BackendOrigin;
 
-/// Local LLM Council client with durable basic consultations.
+/// Local LLM Council client with durable consultations.
 #[derive(Debug, Parser)]
 #[command(name = "council", version, color = ColorChoice::Never)]
 pub struct Cli {
@@ -26,29 +26,32 @@ pub struct Cli {
 pub enum Command {
     /// Verify backend authentication and store its key in macOS Keychain.
     Setup,
-    /// Start a basic three-stage consultation.
+    /// Ask the council and follow the consultation to its final answer.
     Ask(Ask),
-    /// Resume a particular consultation.
+    /// Continue a consultation: reattach, answer its question, or show its result.
     Resume { run: Uuid },
-    /// Inspect saved results.
+    /// Print the saved final answer, or what the council said on the way to it.
     Show {
         run: Uuid,
+        /// Print this stage instead of the final answer.
         #[arg(long, value_enum)]
         stage: Option<Stage>,
     },
     /// List saved consultations.
     History,
-    /// Export a saved consultation.
+    /// Export a saved consultation as Markdown.
     Export {
         run: Uuid,
+        /// New file to write; an existing one is never overwritten.
         #[arg(long)]
         output: PathBuf,
     },
     /// Cancel only the named consultation.
     Cancel { run: Uuid },
-    /// Explicitly retry one uncertain provider operation (may incur another charge).
+    /// Send model calls with an unknown outcome again (may incur another charge).
     Retry {
         run: Uuid,
+        /// Names the exact calls; printed when a consultation needs this consent.
         #[arg(long)]
         revision: String,
     },
@@ -58,21 +61,27 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct Ask {
-    /// Question text, or '-' for UTF-8 stdin. Use --file for an existing file.
+    /// Question text, or '-' for UTF-8 stdin. Without it, or --file, your editor opens.
     #[arg(conflicts_with = "file")]
     pub question: Option<String>,
     /// UTF-8 question file; cannot be combined with a positional question.
     #[arg(long)]
     pub file: Option<PathBuf>,
+    /// Improve the question with a model first; you approve the wording.
     #[arg(long)]
     pub refine: bool,
+    /// Concerns the critique stage should check. Needs negative mode on the backend.
+    #[arg(long)]
+    pub negative_prompt: Option<String>,
+    /// Installed skill to use (see 'council skills'); repeat for several.
     #[arg(long = "skill")]
     pub skill_ids: Vec<String>,
+    /// Submit and return at once; continue later with 'council resume'.
     #[arg(long)]
     pub detach: bool,
 }
 
-#[derive(Clone, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Stage {
     Answers,
     Reviews,
